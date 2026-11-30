@@ -19,6 +19,9 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
   too. `fleet mux spawn --worktree/--branch` and `fleet mux worktree <ref>` expose it. `dev ls`
   and `dev done` see T3's worktrees, and `dev <repo> <task>` no longer makes each worktree a T3
   project. See docs/t3.md.
+- New: `[mux] also = ["herdr"]` keeps another backend's agents in view while you move off it:
+  fleet lists, drives and watches both, agents still in herdr keep working on herdr, and new work
+  starts on `[mux] backend`. `fleet mux backends` lists them. See docs/t3.md.
 - The orchestrate and design-council skills no longer require herdr (`HERDR_ENV=1`): they work
   wherever `orch` does, including T3 Code threads.
 
