@@ -240,6 +240,20 @@ case "$1" in
   *) echo "fake hc: $*" >&2; exit 1;;
 esac
 """
+FAKE_T3 = r"""#!/usr/bin/env python3
+# T3 Code: thread start logs its argv and answers mcp:9; send logs the message
+import json, os, sys
+a, fake = sys.argv[1:], os.environ["FAKE"]
+if a[:2] == ["thread", "start"]:
+    open(os.path.join(fake, "t3-start"), "w").write("\n".join(a))
+    print(json.dumps({"threadId": "mcp:9"}))
+elif a[:2] == ["thread", "send"]:
+    open(os.path.join(fake, "t3-sent"), "a").write(a[2] + " " + a[3] + "\n")
+elif a[:2] == ["thread", "list"]:
+    print("[]")
+elif a[:2] == ["thread", "show"]:
+    print(json.dumps({"thread": {"threadId": a[2], "status": "running"}}))
+"""
 FAKE_DEV = r"""#!/usr/bin/env bash
 [[ "$1 $2" == "repos --json" ]] && echo "{\"repos\":[{\"alias\":\"api\",\"path\":\"$FAKE/api\",\"defaultBranch\":\"main\"}]}"
 """
@@ -256,7 +270,7 @@ class StartAndWait(unittest.TestCase):
         os.makedirs(os.path.join(self.fake, "screens"))
         os.makedirs(os.path.join(self.home, ".config", "fleet"))
         os.makedirs(os.path.join(self.fake, "api-wt-w1"))  # the worktree exists: no git
-        for name, body in (("herdr", FAKE_HERDR), ("dev", FAKE_DEV), ("hc", FAKE_HC)):
+        for name, body in (("herdr", FAKE_HERDR), ("dev", FAKE_DEV), ("hc", FAKE_HC), ("t3", FAKE_T3)):
             path = os.path.join(self.fake, "bin", name)
             with open(path, "w") as f:
                 f.write(body)
@@ -326,6 +340,26 @@ class StartAndWait(unittest.TestCase):
         self.assertIn("pane=t9", meta)
         self.assertEqual(self.read("started"), "")  # no herdr call
         self.assertEqual(self.read("prompts").splitlines(), [BRIEF_FIRST])
+
+    def test_t3_starts_a_thread_on_the_brief_and_drives_it_by_name(self):
+        manifest = os.path.join(self.home, ".t3", "userdata", "model-manifest.json")
+        os.makedirs(os.path.dirname(manifest))
+        with open(manifest, "w") as f:
+            json.dump({"manifest": {"providers": {"claudeAgent": {"defaults": {"chat": "claude-opus-5-5"}}}}}, f)
+        p = self.orch("start", "w1", "--repo", "api", "--brief", os.path.join(self.fake, "brief.md"),
+                      "--kind", "claude", FLEET_MUX="t3", T3CODE_THREAD_ID="mcp:1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("started w1 (claude) as mcp:9", p.stdout)
+        start = self.read("t3-start").splitlines()
+        self.assertIn("--title", start)
+        self.assertIn(BRIEF_FIRST, start[3])  # the brief is the thread's first message
+        meta = self.read(os.path.join("state", "w1", "meta"))
+        for line in ("mux=t3", "placement=t3", "pane=mcp:9", "by=mcp:1"):
+            self.assertIn(line + "\n", meta)
+        self.assertEqual((self.read("started"), self.read("prompts")), ("", ""))  # no herdr, no composer
+        p = self.orch("prompt", "w1", "carry on")  # by name, on the backend its meta names
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.read("t3-sent"), "mcp:9 carry on\n")
 
     def test_core_worker_is_driven_on_core_after_the_config_changes(self):
         self.screens(CLAUDE_COMPOSER, "✻ Thinking… (esc to interrupt)")
