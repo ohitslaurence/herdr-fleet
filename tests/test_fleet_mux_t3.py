@@ -45,6 +45,29 @@ class Launch(unittest.TestCase):
         self.assertEqual(fleet_mux.here({"T3CODE_THREAD_ID": "mcp:1", "HERDR_PANE_ID": "w1:p2"}), "mcp:1")
 
 
+def make_t3_db(home, projects=(), threads=(), runs=(), requests=()):
+    """A T3 database with just the tables fleet reads. projects: (id, root, title);
+    threads: payload dicts (id, projectId, ...); runs: (thread, ordinal, status);
+    requests: (thread, resolved_at)."""
+    import sqlite3
+    os.makedirs(os.path.join(home, "userdata"), exist_ok=True)
+    con = sqlite3.connect(os.path.join(home, "userdata", "statev2.sqlite"))
+    con.executescript("""
+      create table projection_projects (project_id, title, workspace_root, deleted_at);
+      create table orchestration_v2_projection_threads (thread_id, project_id, created_at, archived_at,
+        deleted_at, payload_json);
+      create table orchestration_v2_projection_runs (thread_id, ordinal, status);
+      create table orchestration_v2_projection_runtime_requests (thread_id, resolved_at);""")
+    con.executemany("insert into projection_projects values (?, ?, ?, null)", [(i, t, r) for i, r, t in projects])
+    for n, t in enumerate(threads):
+        con.execute("insert into orchestration_v2_projection_threads values (?, ?, ?, ?, null, ?)",
+                    (t["id"], t.get("projectId"), n, t.get("archivedAt"), json.dumps(t)))
+    con.executemany("insert into orchestration_v2_projection_runs values (?, ?, ?)", runs)
+    con.executemany("insert into orchestration_v2_projection_runtime_requests values (?, ?)", requests)
+    con.commit()
+    con.close()
+
+
 FAKE_T3 = r"""#!/usr/bin/env python3
 import json, os, sys
 d = os.environ["FAKE"]
@@ -83,7 +106,17 @@ class Backend(unittest.TestCase):
         os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
         self.work = os.path.realpath(tempfile.mkdtemp())
         self.env = {"FAKE": self.dir, "PATH": f"{self.dir}:{SYSTEM_PATH}"}
-        self.t3 = fleet_mux.T3(state=os.path.join(self.dir, "t3.json"))
+        self.home = os.path.join(self.dir, "t3home")
+        make_t3_db(self.home, projects=[("p1", "/src/api", "api")], threads=[
+            {"id": "mcp:1", "projectId": "p1", "title": "fix", "providerInstanceId": "claudeAgent",
+             "branch": "t3/fix", "worktreePath": "/wt/api-fix", "pullRequests": [{"number": 7}]},
+            {"id": "mcp:2", "projectId": "p1", "title": "Made in the app", "providerInstanceId": "codex"},
+            {"id": "mcp:3", "projectId": "p1", "title": "put away", "settledAt": "2026-11-30"},
+            {"id": "mcp:4", "projectId": "p1", "title": "helper", "lineage": {"relationshipToParent": "subagent"}},
+            {"id": "mcp:5", "projectId": "p1", "title": "archived", "archivedAt": "2026-11-30"}],
+            runs=[("mcp:1", 1, "running"), ("mcp:1", 2, "completed"), ("mcp:2", 1, "running")],
+            requests=[("mcp:2", None)])
+        self.t3 = fleet_mux.T3(state=os.path.join(self.dir, "t3.json"), home=self.home)
 
     def calls(self):
         with open(os.path.join(self.dir, "argv.log")) as f:
@@ -111,13 +144,26 @@ class Backend(unittest.TestCase):
         self.assertIn("claude-opus-5-5", start[-1])
         self.assertEqual(start[-1][start[-1].index("--title") + 1], "fix")
 
-    def test_agents_lists_fleets_projects_with_its_names_and_groups(self):
+    def test_agents_are_every_live_thread_in_t3(self):
         self.spawn()
         rows = {r["pane_id"]: r for r in self.run_t3(self.t3.agents)}
-        self.assertEqual(set(rows), {"mcp:1", "mcp:2"})  # settled threads are put away
-        self.assertEqual((rows["mcp:1"]["label"], rows["mcp:1"]["workspace_id"], rows["mcp:1"]["agent"]),
-                         ("fix", "api-wt-fix", "claude"))
-        self.assertEqual((rows["mcp:2"]["agent"], rows["mcp:2"]["agent_status"]), ("codex", "blocked"))
+        self.assertEqual(set(rows), {"mcp:1", "mcp:2"})  # not settled, subagent or archived ones
+        one = rows["mcp:1"]
+        self.assertEqual((one["label"], one["workspace_id"], one["agent"], one["agent_status"]),
+                         ("fix", "api-wt-fix", "claude", "idle"))  # fleet's name and group; latest run ended
+        self.assertEqual((one["cwd"], one["branch"], one["repo"], one["open_prs"]), ("/wt/api-fix", "t3/fix", "api", 1))
+        two = rows["mcp:2"]  # started in the app: T3's title, the project folder, waiting on a person
+        self.assertEqual((two["label"], two["cwd"], two["agent"], two["agent_status"]),
+                         ("Made in the app", "/src/api", "codex", "blocked"))
+
+    def test_a_thread_is_found_by_its_title(self):
+        self.assertEqual(self.t3.ref("made in the app"), "mcp:2")
+        with self.assertRaises(fleet_mux.MuxDown):
+            self.t3.ref("nothing")
+
+    def test_no_database_is_down(self):
+        with self.assertRaises(fleet_mux.MuxDown):
+            fleet_mux.T3(state=os.path.join(self.dir, "t3.json"), home=os.path.join(self.dir, "none")).agents()
 
     def test_read_is_the_latest_messages(self):
         self.assertEqual(self.run_t3(lambda: self.t3.read("mcp:1")), "user: hi\n\nassistant: ok\n")
@@ -129,11 +175,6 @@ class Backend(unittest.TestCase):
             state = json.load(f)
         self.assertEqual((state["threads"], state["projects"]), ({}, [self.work]))
 
-    def test_a_missing_t3_is_down_not_empty(self):
-        self.env["PATH"] = SYSTEM_PATH
-        self.t3._save(lambda d: d["projects"].append(self.work))
-        with self.assertRaises(fleet_mux.MuxDown):
-            self.run_t3(self.t3.agents)
 
     def test_the_cli_picks_t3(self):
         p = subprocess.run([sys.executable, os.path.join(BIN, "fleet_mux.py"), "backend"], capture_output=True,
