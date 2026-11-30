@@ -4,7 +4,7 @@ Three backends behind the same verbs:
   herdr  the herdr TUI (`herdr` CLI): panes in tabs in workspaces; status from herdr's screen detection.
   core   herdr-core (`hc`), which the Herdr app is a client of: named terminals with labels; status is
          only what the program reports itself over OSC 7501 (Claude Code does; see docs/herdr-core.md).
-  t3     T3 Code (`t3`): agent threads, not terminals, one T3 project per worktree; status is T3's
+  t3     T3 Code (`t3`): agent threads, not terminals, in T3 projects (folders); status is T3's
          own for every harness (see docs/t3.md).
 
 Pick with [mux] backend in the fleet config, or FLEET_MUX=herdr|core|t3 (the env wins); code that
@@ -462,17 +462,76 @@ def t3_advertised(error, model):
     return (named or slugs or [None])[0]
 
 
+T3_DB = os.path.join("userdata", "statev2.sqlite")
+# One read of every live thread: its record, its project's folder, its latest run's status, and
+# how many approvals or questions wait on a person.
+T3_THREADS_SQL = """
+select t.payload_json, p.workspace_root, p.title,
+  (select r.status from orchestration_v2_projection_runs r where r.thread_id = t.thread_id
+     order by r.ordinal desc limit 1),
+  (select count(*) from orchestration_v2_projection_runtime_requests q
+     where q.thread_id = t.thread_id and q.resolved_at is null)
+from orchestration_v2_projection_threads t
+left join projection_projects p on p.project_id = t.project_id
+where t.deleted_at is null and t.archived_at is null
+order by t.created_at
+"""
+
+
+def t3_db(home=None):
+    """A read-only connection to T3's database (T3 owns it: never write)."""
+    import sqlite3
+    path = os.path.join(home or os.environ.get("T3CODE_HOME") or os.path.expanduser("~/.t3"), T3_DB)
+    if not os.path.exists(path):
+        raise MuxDown(f"no T3 Code database at {path}: is T3 Code installed and has it run?")
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+
+
+def t3_query(sql, args=(), home=None):
+    import sqlite3
+    try:
+        con = t3_db(home)
+        try:
+            return con.execute(sql, args).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as e:  # a T3 upgrade that moved its tables lands here
+        raise MuxDown(f"can't read T3 Code's database ({e}); this T3 version may need a fleet update")
+
+
+def t3_project_roots(home=None):
+    """{folder: project id} for every live T3 project."""
+    return {root: pid for pid, root in t3_query(
+        "select project_id, workspace_root from projection_projects where deleted_at is null", home=home)}
+
+
+def t3_threads(home=None):
+    """Every live T3 thread, read from T3's own database (read-only: T3 owns it, and the CLI can
+    only list one project's threads at a time). Each is the thread's record plus `projectRoot`,
+    `projectTitle`, `status` (its latest run's, or idle) and `pendingRequestCount`."""
+    out = []
+    for payload, root, title, status, pending in t3_query(T3_THREADS_SQL, home=home):
+        try:
+            t = json.loads(payload)
+        except ValueError:
+            continue
+        out.append(dict(t, threadId=t.get("id"), projectRoot=root, projectTitle=title,
+                        status=status or "idle", pendingRequestCount=pending or 0))
+    return out
+
+
 class T3:
-    """T3 Code threads through the `t3` CLI. A thread runs at its project's root, so each worktree
-    is a T3 project. The CLI lists one project's threads at a time and can't stop or archive one,
-    so fleet records the projects and threads it made (STATE_DIR/t3.json) to know where to look."""
+    """T3 Code threads. T3 owns them: a project is a folder (fleet registers each repo), and a
+    thread runs in that folder or in a worktree T3 made for it. fleet reads T3's database to list
+    them and drives them with the `t3` CLI; it remembers only what it adds (the names, kinds and
+    labels of threads it started, STATE_DIR/t3.json)."""
     name = "t3"
 
-    def __init__(self, state=None):
+    def __init__(self, state=None, home=None):
         if state is None:
             import fleet_config
             state = os.path.join(fleet_config.STATE_DIR, "t3.json")
-        self.state = state
+        self.state, self.home = state, home
 
     def _load(self):
         try:
@@ -498,11 +557,7 @@ class T3:
         """Make sure path is a T3 project (a thread runs at its project's root) and remember it,
         with dev's context labels when it's a worktree."""
         path = os.path.realpath(path)
-        try:
-            _call("t3", ["thread", "list", "--project", path, "--json"], timeout=30)
-        except MuxDown as e:
-            if "No T3 Code project matches" not in str(e):
-                raise
+        if path not in t3_project_roots(self.home):
             _call("t3", ["project", "add", path], timeout=60)
         def remember(d):
             if path not in d["projects"]:
@@ -534,47 +589,40 @@ class T3:
     def _row(self, t, mine, cwd=None):
         meta = mine.get(t.get("threadId")) or {}
         labels = meta.get("labels") or {}
-        cwd = t.get("worktreePath") or meta.get("cwd") or cwd
+        cwd = t.get("worktreePath") or t.get("projectRoot") or meta.get("cwd") or cwd
         return {"pane_id": t.get("threadId"), "agent": meta.get("kind") or T3_KINDS.get(t.get("providerInstanceId"))
                 or t.get("providerInstanceId"), "agent_status": t3_status(t), "cwd": cwd, "foreground_cwd": cwd,
                 "workspace_id": labels.get(GROUP) or cwd, "tab_id": t.get("threadId"),
                 "label": meta.get("name") or t.get("title"), "terminal_title": t.get("title") or "",
                 "terminal_title_stripped": t.get("title") or "", "agent_session": None, "labels": labels,
-                "status_msg": t.get("status"), "pid": None, "state": t.get("status"), "link": t.get("link"),
-                "open_prs": t.get("openPullRequestCount") or 0}
+                "status_msg": t.get("status"), "pid": None, "state": t.get("status"),
+                "branch": t.get("branch"), "repo": t.get("projectTitle"),
+                "open_prs": len(t.get("pullRequests") or [])}
+
+    def threads(self):
+        """Live threads, less settled ones and subagents (T3 shows those under their parent)."""
+        return [t for t in t3_threads(self.home) if not t.get("settledAt")
+                and (t.get("lineage") or {}).get("relationshipToParent") != "subagent"]
 
     def agents(self):
-        d = self._load()
-        rows = []
-
-        def listed(path):  # one CLI call per project, about a second each: run them side by side
-            try:
-                return path, _json("t3", ["thread", "list", "--project", path, "--json"], timeout=30)
-            except MuxDown as e:
-                if "No T3 Code project matches" in str(e):
-                    return path, []  # removed in the app
-                raise
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            found = list(pool.map(listed, d["projects"]))
-        for path, threads in found:
-            for t in threads:
-                if t.get("settled") or t.get("relationshipToParent") == "subagent":
-                    continue
-                if t.get("status") not in T3_ENDED and t.get("status") != "idle":
-                    t = {**t, **(self._show(t["threadId"]) or {})}  # only show has pendingRequestCount
-                rows.append(self._row(t, d["threads"], path))
-        return rows
+        mine = self._load()["threads"]
+        return [self._row(t, mine) for t in self.threads()]
 
     def ref(self, ref):
-        """A thread id for ref: a thread id, or the name fleet gave a thread (orch drives a worker
-        by its name); the newest of that name wins."""
+        """A thread id for ref: a thread id, the name fleet gave a thread (orch drives a worker by
+        its name), or a thread's title in T3 (threads started in the app); the newest wins."""
         if ref.startswith("mcp:") or re.fullmatch(r"[0-9a-f-]{36}", ref):
             return ref
         named = [k for k, v in self._load()["threads"].items() if v.get("name") == ref]
-        if not named:
-            raise MuxDown(f"no T3 thread fleet knows as {ref!r}")
-        return named[-1]
+        if named:
+            return named[-1]
+        try:
+            titled = [t["threadId"] for t in t3_threads(self.home) if (t.get("title") or "").lower() == ref.lower()]
+        except MuxDown:
+            titled = []
+        if not titled:
+            raise MuxDown(f"no T3 thread named or titled {ref!r}")
+        return titled[-1]
 
     def _show(self, ref, messages=None):
         ref = self.ref(ref)

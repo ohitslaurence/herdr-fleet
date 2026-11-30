@@ -352,11 +352,11 @@ class CoreEvents:
 
 
 class T3Events:
-    """HerdrEvents for T3 Code, whose CLI has no event stream: polls fleet's threads every POLL_S
+    """HerdrEvents for T3 Code, whose CLI has no event stream: polls T3's threads every POLL_S
     and calls on_change(thread, status) for each status that changed and on_change(thread, None)
     for a thread that appeared or went. Not connected while T3 can't be asked."""
 
-    POLL_S = 10
+    POLL_S = 3  # one read of T3's database, a few milliseconds
 
     def __init__(self, list_panes, on_change, log=print, poll=None):
         self.on_change, self.log = on_change, log

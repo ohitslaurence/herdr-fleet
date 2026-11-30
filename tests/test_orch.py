@@ -342,8 +342,9 @@ class StartAndWait(unittest.TestCase):
         self.assertEqual(self.read("prompts").splitlines(), [BRIEF_FIRST])
 
     def test_t3_starts_a_thread_on_the_brief_and_drives_it_by_name(self):
+        from test_fleet_mux_t3 import make_t3_db
+        make_t3_db(os.path.join(self.home, ".t3"))
         manifest = os.path.join(self.home, ".t3", "userdata", "model-manifest.json")
-        os.makedirs(os.path.dirname(manifest))
         with open(manifest, "w") as f:
             json.dump({"manifest": {"providers": {"claudeAgent": {"defaults": {"chat": "claude-opus-5-5"}}}}}, f)
         p = self.orch("start", "w1", "--repo", "api", "--brief", os.path.join(self.fake, "brief.md"),
