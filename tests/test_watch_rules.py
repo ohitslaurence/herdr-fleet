@@ -218,5 +218,40 @@ class OrchReport(unittest.TestCase):
         self.assertEqual(self.sent, [])
 
 
+
+class T3Setup(unittest.TestCase):
+    """A worktree T3 made gets dev's setup once, in the background; others are left alone."""
+
+    def test_bootstrap_runs_once_per_t3_worktree(self):
+        import subprocess, sys as _sys
+        d = os.path.realpath(tempfile.mkdtemp())
+        repo, home, bin_ = os.path.join(d, "repo"), os.path.join(d, "t3"), os.path.join(d, "bin")
+        wt = os.path.join(home, "worktrees", "repo", "t3-1")
+        git = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True)
+        git("init", "-q", repo)
+        git("-C", repo, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x")
+        git("-C", repo, "worktree", "add", "-q", "-b", "t3/x", wt)
+        os.makedirs(bin_)
+        ran = os.path.join(d, "ran")
+        with open(os.path.join(bin_, "dev"), "w") as f:
+            f.write(f"#!/bin/sh\npwd >> {ran}\n")
+        os.chmod(os.path.join(bin_, "dev"), 0o755)
+        live = [{"pane_id": "mcp:1", "cwd": wt}, {"pane_id": "mcp:2", "cwd": wt}, {"pane_id": "mcp:3", "cwd": repo}]
+        env = {"T3CODE_HOME": home, "PATH": bin_ + os.pathsep + os.environ["PATH"]}
+        said = []
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(W.set_up_t3_worktrees(live, said.append, dry=True), [wt])  # dry: nothing run
+            self.assertEqual(W.set_up_t3_worktrees(live, said.append), [wt])
+            self.assertEqual(W.set_up_t3_worktrees(live, said.append), [])  # claimed: never twice
+        for _ in range(200):
+            if os.path.exists(ran):
+                break
+            time.sleep(0.02)
+        with open(ran) as f:
+            self.assertEqual(f.read().split(), [wt])
+        self.assertFalse(os.path.exists(os.path.join(wt, "fleet-setup.log")))  # not in the worktree's files
+        self.assertEqual(len(said), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

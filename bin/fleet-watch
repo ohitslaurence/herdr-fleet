@@ -235,6 +235,35 @@ def _redact(text):
 _LINKED = {}
 
 
+def t3_worktrees_root():
+    return os.path.join(os.environ.get("T3CODE_HOME") or os.path.expanduser("~/.t3"), "worktrees")
+
+
+def set_up_t3_worktrees(live, say, dry=False):
+    """T3 Code makes a thread's worktree itself, with none of dev's setup: run `dev bootstrap`
+    (env files, warm caches, install, then node_modules/.fleet-ready) once in each new one, in
+    the background. The marker and log live in the worktree's git dir, never in its files."""
+    root = t3_worktrees_root() + os.sep
+    started = []
+    for wt in sorted({a.get("cwd") for a in live if (a.get("cwd") or "").startswith(root)}):
+        try:
+            gitdir = subprocess.run(["git", "-C", wt, "rev-parse", "--absolute-git-dir"], capture_output=True,
+                                    text=True, timeout=10).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        log = os.path.join(gitdir, "fleet-setup.log") if gitdir else ""
+        if not gitdir or os.path.exists(log):
+            continue
+        started.append(wt)
+        if dry:
+            continue
+        with open(log, "w") as f:  # claimed before it starts: one setup per worktree
+            f.write(f"{now()} dev bootstrap\n")
+        subprocess.run(["sh", "-c", 'cd "$1" && ( dev bootstrap </dev/null >>"$2" 2>&1 & )', "sh", wt, log], check=False)
+        say(f"setup: dev bootstrap in {wt} (log {log})")
+    return started
+
+
 def linked_worktree(cwd):
     """Cached per cwd: panes don't change checkout, and the watch asks every tick."""
     if cwd not in _LINKED:
@@ -422,6 +451,9 @@ class Watch:
     def tick(self):
         cfg, s = self.cfg, self.s
         live = agents()
+        import fleet_mux
+        if fleet_mux.is_t3():
+            set_up_t3_worktrees(live, self.say, self.dry)
         by_pane = {a["pane_id"]: a for a in live}
         infos = {a["pane_id"]: git_info(a["cwd"]) if a.get("cwd") else None for a in live}
         # every pane's PR in one GraphQL call; a pair missing from `prs` is unknown this pass
