@@ -13,7 +13,8 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
   it (each worktree a T3 project, the agent a thread started on the sentence, setup in the
   background), the watcher polls T3 for status changes, and orch starts each worker as a thread
   on its brief. fleet lists T3's threads from T3's database (read-only), so it sees every thread,
-  including ones started in the app, by title. See docs/t3.md.
+  including ones started in the app, by title. The watcher runs `dev bootstrap` once in each
+  worktree T3 makes. See docs/t3.md.
 - The orchestrate and design-council skills no longer require herdr (`HERDR_ENV=1`): they work
   wherever `orch` does, including T3 Code threads.
 
