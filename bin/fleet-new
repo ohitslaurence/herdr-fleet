@@ -74,11 +74,11 @@ def agent_argv(kind, model=None):
     return argv
 
 
-# On T3 Code there is no shell tab: setup runs in the background and logs beside its marker.
-T3_SETUP_LOG = "node_modules/.fleet-setup.log"
-T3_SETUP_NOTE = ("Setup: dependencies are still installing in this worktree. Before running tests, builds or "
-                 "type checks, wait until node_modules/.fleet-ready exists. It holds the setup's exit status: if "
-                 f"that isn't 0, read {T3_SETUP_LOG} and fix the install before going on.")
+# On T3 Code there is no shell tab: setup runs in the background, logging in the worktree's git dir.
+T3_SETUP_NOTE = ("Setup: dependencies may still be installing in this worktree. Before running tests, builds or "
+                 "type checks, wait until node_modules/.fleet-ready exists (if the repo installs anything). It "
+                 "holds the setup's exit status: if that isn't 0, read \"$(git rev-parse --git-dir)/fleet-setup.log\" "
+                 "and fix the install before going on.")
 SETUP_NOTE = ("Setup: dependencies are still installing in this workspace's `shell` tab. Before running tests, "
               "builds or type checks, wait until node_modules/.fleet-ready exists. It holds the setup's exit "
               "status: if that isn't 0, read the shell tab and fix the install before going on.")
@@ -874,9 +874,10 @@ def main(argv):
               + (f", starting on: \"{text}\"" if send or fleet_mux.is_t3() else ", waiting for your first instruction"))
         if warn:
             print(f"  ⚠ {warn}")
-        sp = (len(d["repos"]) == 1 and "--no-spare" not in flags and d["repos"][0] in spare_repos()
+        sp = (not fleet_mux.is_t3() and len(d["repos"]) == 1 and "--no-spare" not in flags and d["repos"][0] in spare_repos()
               and spare_meta(d["repos"][0]).get("ready"))
-        print(f"  setup  {'spare worktree ready (~1 s)' if sp else 'new worktree; deps install while the agent starts'}")
+        print(f"  setup  {'spare worktree ready (~1 s)' if sp else ('new T3 worktree' if fleet_mux.is_t3() else 'new worktree')}"
+              "; deps install while the agent starts" * (not sp))
         dup = d.get("duplicate")
         if dup:
             print(f"\n  ⚠ looks like work already open: {dup['label']}: {dup['desc'][:90]}  ({dup['prob']:.0%})")
@@ -941,6 +942,8 @@ def main(argv):
             d["polish"] = False
 
     t_create = time.monotonic()
+    if fleet_mux.is_t3():
+        return start_on_t3(d, by_alias, flags, kind, model, text, t_create)
     env = dict(os.environ, DEV_NO_FOCUS="1", DEV_SKIP_INSTALL="1")
     primary = worktree_path(by_alias[d["repos"][0]]["path"], d["repos"][0], d["slug"])
     installs = []  # (worktree, command) run in the shell tab while the agent starts
@@ -976,8 +979,6 @@ def main(argv):
     set_note(primary, d["note"])
     if d.get("polish"):
         polish_later(primary, text, d["repos"])
-    if fleet_mux.is_t3():
-        return start_on_t3(d, primary, by_alias, installs, flags, kind, model, text, took, t_create)
     if fleet_mux.is_core():
         return start_on_core(d, primary, by_alias, installs, flags, kind, model, text, send, took, t_create)
     ws = workspace_for(primary)
@@ -1026,27 +1027,33 @@ def start_on_core(d, primary, by_alias, installs, flags, kind, model, text, send
           f"{time.monotonic() - t_create:.1f} s; decided in {d.get('ms', '?')} ms via {d.get('via')})")
 
 
-def start_on_t3(d, primary, by_alias, installs, flags, kind, model, text, took, t_create):
-    """T3 Code: dev made the worktree a T3 project; setup runs in the background (logged in
-    T3_SETUP_LOG), and the agent is a thread there. A thread starts with a message, so it always
-    gets the sentence, with the setup note when setup is still running."""
-    if installs:
-        for wt, _ in installs:
-            os.makedirs(os.path.join(wt, "node_modules"), exist_ok=True)
-        log = shlex.quote(os.path.join(primary, T3_SETUP_LOG))
-        # backgrounded by the shell, which exits at once: setup outlives fleet new
-        subprocess.run(["sh", "-c", f"( {install_steps(installs)} ) </dev/null >>{log} 2>&1 &"], check=False)
-    ref = None
-    if "--no-agent" not in flags:
-        first = f"{text}\n\n({T3_SETUP_NOTE})" if installs else text
-        try:
-            ref = fleet_mux.T3().spawn(launch_cmd(kind, model, first, True, False), primary, name=d["slug"],
-                                       labels=fleet_mux.context_labels(primary, d["slug"], by_alias[d["repos"][0]]["path"]),
-                                       group=os.path.basename(primary), kind=kind)
-        except fleet_mux.MuxDown as e:
-            die(f"worktree made at {primary} but T3 Code couldn't start {kind}: {e}")
-    how = "spare" if took else "new worktree"
-    print(f"started {d['slug']} in {primary}{f' as {ref}' if ref else ''}  ({how}, ready in "
+def start_on_t3(d, by_alias, flags, kind, model, text, t_create):
+    """T3 Code: the thread starts in the repo's T3 project, and T3 makes it a worktree from the
+    default branch on fleet's branch name (no spares: T3 owns the checkout). Setup runs there in
+    the background, so the agent's first message says to wait for it."""
+    if len(d["repos"]) != 1:
+        die("T3 Code runs a thread in one repo: start one session per repo")
+    if "--no-agent" in flags:
+        die("on T3 Code a session is a thread: --no-agent has nothing to make")
+    alias = d["repos"][0]
+    repo = by_alias[alias]
+    t3 = fleet_mux.T3()
+    first = f"{text}\n\n({T3_SETUP_NOTE})"
+    print("starting a thread in a new T3 worktree…", flush=True)
+    try:
+        ref = t3.spawn(launch_cmd(kind, model, first, True, False), repo["path"], name=d["slug"],
+                       group=f"{alias}:{d['slug']}", kind=kind,
+                       worktree=f"origin/{repo.get('defaultBranch') or 'main'}", branch=branch_name(alias, d["slug"]))
+        wt = t3.worktree(ref, wait=60)
+    except fleet_mux.MuxDown as e:
+        die(f"T3 Code couldn't start {kind} in {alias}: {e}")
+    if not wt.startswith(fleet_mux.t3_worktrees_root() + os.sep):
+        die(f"started {ref}, but T3 hadn't made its worktree after a minute (it runs in {wt} for now); "
+            "the watcher sets the worktree up when it appears")
+    set_note(wt, d["note"])  # T3.spawn started its setup
+    if d.get("polish"):
+        polish_later(wt, text, d["repos"])
+    print(f"started {d['slug']} in {wt} as {ref}  (T3 worktree, ready in "
           f"{time.monotonic() - t_create:.1f} s; decided in {d.get('ms', '?')} ms via {d.get('via')})")
 
 

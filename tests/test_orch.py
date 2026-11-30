@@ -342,9 +342,11 @@ class StartAndWait(unittest.TestCase):
         self.assertEqual(self.read("started"), "")  # no herdr call
         self.assertEqual(self.read("prompts").splitlines(), [BRIEF_FIRST])
 
-    def test_t3_starts_a_thread_on_the_brief_and_drives_it_by_name(self):
+    def test_t3_starts_a_thread_in_a_t3_worktree_on_the_brief_and_drives_it_by_name(self):
         from test_fleet_mux_t3 import make_t3_db
-        make_t3_db(os.path.join(self.home, ".t3"))
+        wt = os.path.join(self.home, ".t3", "worktrees", "api", "t3-9")  # T3 makes it as the thread starts
+        make_t3_db(os.path.join(self.home, ".t3"), projects=[("p1", os.path.realpath(os.path.join(self.fake, "api")), "api")],
+                   threads=[{"id": "mcp:9", "projectId": "p1", "worktreePath": wt}])
         manifest = os.path.join(self.home, ".t3", "userdata", "model-manifest.json")
         with open(manifest, "w") as f:
             json.dump({"manifest": {"providers": {"claudeAgent": {"defaults": {"chat": "claude-opus-5-5"}}}}}, f)
@@ -353,10 +355,13 @@ class StartAndWait(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("started w1 (claude) as mcp:9", p.stdout)
         start = self.read("t3-start").splitlines()
-        self.assertIn("--title", start)
+        self.assertEqual(start[2], os.path.realpath(os.path.join(self.fake, "api")))  # the repo's project, not a worktree of ours
+        self.assertEqual(start[start.index("--worktree") + 1:start.index("--worktree") + 4],
+                         ["origin/main", "--branch", "api__w1"])
         self.assertIn(BRIEF_FIRST, start[3])  # the brief is the thread's first message
+        self.assertIn("worktree your current working directory", self.read(os.path.join("state", "w1", "brief.md")))
         meta = self.read(os.path.join("state", "w1", "meta"))
-        for line in ("mux=t3", "placement=t3", "pane=mcp:9", "by=mcp:1"):
+        for line in ("mux=t3", "placement=t3", "pane=mcp:9", "by=mcp:1", f"worktree={wt}"):
             self.assertIn(line + "\n", meta)
         self.assertEqual((self.read("started"), self.read("prompts")), ("", ""))  # no herdr, no composer
         p = self.orch("prompt", "w1", "carry on")  # by name, on the backend its meta names

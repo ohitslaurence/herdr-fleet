@@ -118,8 +118,16 @@ cmd_start() {
   local dir="$ORCH_HOME/$name"; mkdir -p "$dir"
   : > "$dir/status"
 
-  local ws pane worktree tab=""
-  if [[ "$placement" == workspace ]]; then
+  local ws pane worktree tab="" t3_branch="" t3_base="" repo_path=""
+  if [[ "$placement" == t3 ]]; then
+    # 1c. T3 Code makes the worktree when the thread starts (in the repo's project, from the
+    # default branch, on fleet's branch name), so its path is known only after step 3
+    ws=""
+    repo_path=$(command dev repos --json | pick repos "alias=$repo" path)
+    t3_base=$(command dev repos --json | pick repos "alias=$repo" defaultBranch)
+    t3_branch=$(python3 "$(dirname "$(readlink -f "$0")")/fleet_paths.py" branch "$repo" "$name")
+    worktree="your current working directory (a new git worktree on branch $t3_branch)"
+  elif [[ "$placement" == workspace ]]; then
     # 1a. worktree + its own workspace via dev (label = name), without stealing focus
     DEV_NO_FOCUS=1 command dev "$repo" "$name" >/dev/null
     ws=$(herdr workspace list | pick result.workspaces "label=$name" workspace_id)
@@ -201,9 +209,11 @@ PY
       || { echo "failed: couldn't start $kind in herdr-core" >> "$dir/status"; die "hc couldn't start $kind for $name"; }
   elif [[ "$backend" == t3 ]]; then
     # a thread starts on its first message: the brief, so there is no composer to wait for
-    pane=$(mux spawn --cwd "$worktree" --name "$name" --group "$(basename "$worktree")" --kind "$kind" \
-             ${by:+--label "fleet.by=$by"} -- "$kind" "${args[@]}" "$(cat "$dir/brief.md")") \
+    pane=$(mux spawn --cwd "$repo_path" --worktree "origin/$t3_base" --branch "$t3_branch" --name "$name" \
+             --group "$repo:$name" --kind "$kind" ${by:+--label "fleet.by=$by"} -- "$kind" "${args[@]}" \
+             "$(cat "$dir/brief.md")") \
       || { echo "failed: couldn't start $kind in T3 Code" >> "$dir/status"; die "T3 Code couldn't start $kind for $name"; }
+    worktree=$(mux worktree "$pane") || worktree="$repo_path"
   fi
   # Record the worker before anything else can fail, so `orch status/done` can clean up a bad start.
   printf 'name=%s\nkind=%s\nrepo=%s\nplacement=%s\nworkspace=%s\ntab=%s\npane=%s\nworktree=%s\nstarted=%s\nby=%s\nmux=%s\n' \
