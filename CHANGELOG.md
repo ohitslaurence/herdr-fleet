@@ -13,6 +13,8 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
   it (each worktree a T3 project, the agent a thread started on the sentence, setup in the
   background), the watcher polls T3 for status changes, and orch starts each worker as a thread
   on its brief. See docs/t3.md.
+- The orchestrate and design-council skills no longer require herdr (`HERDR_ENV=1`): they work
+  wherever `orch` does, including T3 Code threads.
 
 - New: run the fleet on herdr-core (`hc`), the runtime the Herdr desktop and phone apps are built on.
   Set `[mux] backend = "core"` (or `FLEET_MUX=core`). orch, dev, fleet new, the watcher, ship,
