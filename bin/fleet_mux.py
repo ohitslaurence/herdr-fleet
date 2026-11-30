@@ -1,14 +1,17 @@
 """fleet_mux — the one place fleet talks to the terminal multiplexer that hosts the agents.
 
-Two backends behind the same verbs:
+Three backends behind the same verbs:
   herdr  the herdr TUI (`herdr` CLI): panes in tabs in workspaces; status from herdr's screen detection.
   core   herdr-core (`hc`), which the Herdr app is a client of: named terminals with labels; status is
          only what the program reports itself over OSC 7501 (Claude Code does; see docs/herdr-core.md).
+  t3     T3 Code (`t3`): agent threads, not terminals, one T3 project per worktree; status is T3's
+         own for every harness (see docs/t3.md).
 
-Pick with [mux] backend in the fleet config, or FLEET_MUX=herdr|core (the env wins); code that
+Pick with [mux] backend in the fleet config, or FLEET_MUX=herdr|core|t3 (the env wins); code that
 knows which backend a thing lives on passes it: mux("core").
 
-Every verb takes a ref: a herdr pane id or agent name, or an hc address (t7, box/t7) or name.
+Every verb takes a ref: a herdr pane id or agent name, an hc address (t7, box/t7) or name, or a
+T3 thread id.
 Agent rows are herdr's `agent list` rows on both backends (pane_id, agent, agent_status, cwd,
 foreground_cwd, workspace_id, label, ...); on core pane_id is the hc address and workspace_id the
 fleet group. Status words are herdr's: idle, working, blocked, done, unknown.
@@ -25,7 +28,7 @@ from collections import Counter
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fleet_proc  # noqa: E402
 
-BACKENDS = ("herdr", "core")
+BACKENDS = ("herdr", "core", "t3")
 LEGACY_BACKEND = "herdr"  # where anything recorded before backends existed (an orch meta without mux=) runs
 STATUSES = ("idle", "working", "blocked", "done", "unknown")
 
@@ -83,11 +86,15 @@ def is_core(override=None):
     return backend(override) == "core"
 
 
+def is_t3(override=None):
+    return backend(override) == "t3"
+
+
 def here(env=None):
-    """This process's own terminal ref, or None outside one. An hc terminal started from a herdr
-    pane would inherit its HERDR_PANE_ID, so HC_TERMINAL_ID (the innermost) wins on any backend."""
+    """This process's own terminal (or thread) ref, or None outside one. The innermost wins on any
+    backend: a T3 thread or hc terminal started from a herdr pane inherits its HERDR_PANE_ID."""
     env = os.environ if env is None else env
-    return env.get("HC_TERMINAL_ID") or env.get("HERDR_PANE_ID") or None
+    return env.get("T3CODE_THREAD_ID") or env.get("HC_TERMINAL_ID") or env.get("HERDR_PANE_ID") or None
 
 
 def context_labels(worktree, task, repo_root):
@@ -378,9 +385,226 @@ class Core:
         _call("hc", ["rm", ref])
 
 
+# ---- T3 Code ---------------------------------------------------------------------------------
+
+# fleet's harness kinds as T3 provider instances (`t3 thread start --provider`).
+T3_PROVIDERS = {"claude": "claudeAgent", "codex": "codex", "opencode": "opencode"}
+T3_KINDS = {v: k for k, v in T3_PROVIDERS.items()}
+# A run in one of these has ended; any other status (idle aside) means the agent is at work.
+T3_ENDED = ("completed", "failed", "cancelled", "interrupted", "rolled_back")
+# How each harness's command line names its model and effort, read back into T3's options.
+T3_MODEL_FLAGS = ("--model", "-m")
+T3_VALUE_FLAGS = {"--model", "-m", "--effort", "-c", "--config", "--permission-mode", "--add-dir",
+                  "--append-system-prompt", "--system-prompt", "--settings", "--agent", "-p", "--profile"}
+
+
+def t3_status(thread):
+    """herdr's word for a T3 thread: blocked while it waits on a person (an approval or question,
+    or a failed run), working while a run is going, else idle."""
+    if thread.get("pendingRequestCount"):
+        return "blocked"
+    status = thread.get("status") or ""
+    if status == "failed":
+        return "blocked"
+    if status == "idle" or status in T3_ENDED:
+        return "idle"
+    return "working" if status else "unknown"
+
+
+def t3_launch(kind, argv):
+    """(provider, model, options, message) for a harness command line fleet built for a terminal:
+    its --model/-m, its effort (Claude --effort, Codex -c model_reasoning_effort=), and its first
+    instruction (the last positional). Everything else is the terminal harness's own business."""
+    if kind not in T3_PROVIDERS:
+        raise MuxDown(f"T3 Code can't run a {kind or 'non-agent'} program (only {', '.join(T3_PROVIDERS)})")
+    model, options, message, i, rest = None, {}, None, 0, list(argv[1:])
+    while i < len(rest):
+        a = rest[i]
+        name, eq, inline = a.partition("=")
+        if a.startswith("-") and name in T3_VALUE_FLAGS:
+            value = inline if eq else (rest[i + 1] if i + 1 < len(rest) else "")
+            i += 1 if eq else 2
+            if name in T3_MODEL_FLAGS:
+                model = value
+            elif name == "--effort":
+                options["effort"] = value
+            elif name in ("-c", "--config") and value.startswith("model_reasoning_effort="):
+                options["reasoningEffort"] = value.split("=", 1)[1].strip("\"'")
+            continue
+        if not a.startswith("-") and not (kind == "codex" and a in ("resume", "exec")):
+            message = a
+        i += 1
+    return T3_PROVIDERS[kind], model, options, message
+
+
+def t3_default_model(provider, home=None):
+    """T3's default chat model for a provider, else its first current model (its model manifest)."""
+    path = os.path.join(home or os.path.expanduser("~/.t3"), "userdata", "model-manifest.json")
+    try:
+        with open(path) as f:
+            p = json.load(f)["manifest"]["providers"][provider]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    chat = (p.get("defaults") or {}).get("chat")
+    current = [m.get("slug") for m in p.get("models") or [] if m.get("status") == "current"]
+    return chat or (current[0] if current else None)
+
+
+def t3_advertised(error, model):
+    """For T3's "Model X is not advertised by provider P. Advertised models: a, b." the model to use
+    instead: the advertised one a nickname names (opus -> claude-opus-5-5), else the first; None
+    for any other error."""
+    m = re.search(r"Advertised models: (.+?)\.?$", error)
+    if "is not advertised" not in error or not m:
+        return None
+    slugs = [x.strip() for x in m.group(1).split(",") if x.strip()]
+    named = [x for x in slugs if model and model.lower() in x.lower()]
+    return (named or slugs or [None])[0]
+
+
+class T3:
+    """T3 Code threads through the `t3` CLI. A thread runs at its project's root, so each worktree
+    is a T3 project. The CLI lists one project's threads at a time and can't stop or archive one,
+    so fleet records the projects and threads it made (STATE_DIR/t3.json) to know where to look."""
+    name = "t3"
+
+    def __init__(self, state=None):
+        if state is None:
+            import fleet_config
+            state = os.path.join(fleet_config.STATE_DIR, "t3.json")
+        self.state = state
+
+    def _load(self):
+        try:
+            with open(self.state) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d = {}
+        d.setdefault("projects", [])
+        d.setdefault("threads", {})
+        return d
+
+    def _save(self, change):
+        import fleet_state
+        os.makedirs(os.path.dirname(self.state), exist_ok=True)
+
+        def apply(d):
+            d.setdefault("projects", [])
+            d.setdefault("threads", {})
+            change(d)
+        fleet_state.update(self.state, apply, default={})
+
+    def project(self, path):
+        """Make sure path is a T3 project (a thread runs at its project's root) and remember it."""
+        path = os.path.realpath(path)
+        try:
+            _call("t3", ["thread", "list", "--project", path, "--json"], timeout=30)
+        except MuxDown as e:
+            if "No T3 Code project matches" not in str(e):
+                raise
+            _call("t3", ["project", "add", path], timeout=60)
+        self._save(lambda d: d["projects"].append(path) if path not in d["projects"] else None)
+        return path
+
+    def _row(self, t, mine, cwd=None):
+        meta = mine.get(t.get("threadId")) or {}
+        labels = meta.get("labels") or {}
+        cwd = t.get("worktreePath") or meta.get("cwd") or cwd
+        return {"pane_id": t.get("threadId"), "agent": meta.get("kind") or T3_KINDS.get(t.get("providerInstanceId"))
+                or t.get("providerInstanceId"), "agent_status": t3_status(t), "cwd": cwd, "foreground_cwd": cwd,
+                "workspace_id": labels.get(GROUP) or cwd, "tab_id": t.get("threadId"),
+                "label": meta.get("name") or t.get("title"), "terminal_title": t.get("title") or "",
+                "terminal_title_stripped": t.get("title") or "", "agent_session": None, "labels": labels,
+                "status_msg": t.get("status"), "pid": None, "state": t.get("status"), "link": t.get("link"),
+                "open_prs": t.get("openPullRequestCount") or 0}
+
+    def agents(self):
+        d = self._load()
+        rows = []
+        for path in d["projects"]:
+            try:
+                threads = _json("t3", ["thread", "list", "--project", path, "--json"], timeout=30)
+            except MuxDown as e:
+                if "No T3 Code project matches" in str(e):
+                    continue  # removed in the app
+                raise
+            for t in threads:
+                if t.get("settled") or t.get("relationshipToParent") == "subagent":
+                    continue
+                if t.get("status") not in T3_ENDED and t.get("status") != "idle":
+                    t = {**t, **(self._show(t["threadId"]) or {})}  # only show has pendingRequestCount
+                rows.append(self._row(t, d["threads"], path))
+        return rows
+
+    def _show(self, ref, messages=None):
+        args = ["thread", "show", ref, "--json"] + (["--messages", str(messages)] if messages else [])
+        d = _json("t3", args, timeout=30)
+        return d if messages else d.get("thread")
+
+    def get(self, ref):
+        return self._row(self._show(ref), self._load()["threads"])
+
+    def read(self, ref, lines=None, visible=False):
+        """The latest messages as text, a screen's worth (or about `lines` lines) of the transcript."""
+        msgs = self._show(ref, messages=4 if visible else 20).get("messages") or []
+        text = "\n\n".join(f"{m.get('role', '?')}: {m.get('text', '')}" for m in msgs) + "\n"
+        return "\n".join(text.splitlines()[-(lines or 60):]) + "\n"
+
+    def send(self, ref, text):
+        _call("t3", ["thread", "send", ref, text], timeout=60)
+
+    def keys(self, ref, *keys):
+        raise MuxDown("a T3 thread takes messages, not keys")
+
+    def focus(self, ref):
+        return False  # the T3 app shows a thread
+
+    def rename(self, ref, name):
+        self._save(lambda d: d["threads"].setdefault(ref, {}).update(name=name))
+
+    def rename_group(self, group, name):
+        pass
+
+    def spawn(self, argv, cwd, name=None, labels=None, group=None, kind=None):
+        provider, model, options, message = t3_launch(kind, argv)
+        model = model or t3_default_model(provider)
+        if not model:
+            raise MuxDown(f"no model for T3's {provider}: pass one, or set a default in T3")
+        if not message:
+            raise MuxDown("a T3 thread starts with a message: give the agent its first instruction")
+        project = self.project(cwd)
+        args = ["thread", "start", project, message, "--provider", provider, "--model", model, "--json"]
+        for k, v in options.items():
+            args += ["--option", f"{k}={v}"]
+        if name:
+            args += ["--title", name]
+        try:
+            out = _json("t3", args, timeout=120)
+        except MuxDown as e:
+            slug = t3_advertised(str(e), model)
+            if not slug:
+                raise
+            args[args.index(model)] = slug
+            out = _json("t3", args, timeout=120)
+        ref = out.get("threadId") or (out.get("thread") or {}).get("threadId")
+        if not ref:
+            raise MuxDown(f"unexpected answer from `t3 thread start`: {json.dumps(out)[:80]}")
+        labels = dict(labels or {}, **({GROUP: group} if group else {}), **({KIND: kind} if kind else {}))
+        self._save(lambda d: d["threads"].__setitem__(ref, {"name": name, "kind": kind, "cwd": project, "labels": labels}))
+        return ref
+
+    def label(self, ref, **kv):
+        self._save(lambda d: d["threads"].setdefault(ref, {}).setdefault("labels", {}).update(kv))
+
+    def close(self, ref):
+        """Forget the thread. The CLI can't stop or archive one: settle or archive it in the app."""
+        self._save(lambda d: d["threads"].pop(ref, None))
+
+
 def mux(name=None):
     """The backend `name` names, else the configured one."""
-    return Core() if is_core(name) else Herdr()
+    b = backend(name)
+    return Core() if b == "core" else T3() if b == "t3" else Herdr()
 
 
 def agents():

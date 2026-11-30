@@ -124,8 +124,9 @@ DEFAULTS = {
               "reviewer": {"kind": "opposite"}, "advisor": {"kind": "claude"},
               "security": {"kind": "claude"}},  # orch start --role security: Codex's cyber filter refuses these briefs
     "orch": {"quiet_min": 5},  # a worker idle this long with no status line: orch wait reports it (0 = never)
-    # Which multiplexer hosts the agents: "herdr" (the herdr TUI) or "core" (herdr-core, `hc`, which
-    # the Herdr app runs on). FLEET_MUX=herdr|core overrides it for one command. See docs/herdr-core.md.
+    # Which multiplexer hosts the agents: "herdr" (the herdr TUI), "core" (herdr-core, `hc`, which
+    # the Herdr app runs on) or "t3" (T3 Code, in progress: docs/t3.md). FLEET_MUX overrides it for
+    # one command. See docs/herdr-core.md.
     # space: one Herdr app space (its id) for all fleet's core terminals; "" = a space per worktree
     # (orch workers join their orchestrator's). The app hides a terminal that has no space.
     "mux": {"backend": "herdr", "space": ""},
