@@ -103,14 +103,15 @@ cmd_start() {
     kind_opt="${kind_opt:-$nick_kind}"
   fi
   kind="${kind_opt:-$kind}"; model="${model_opt:-$model}"; effort="${effort_opt:-$effort}"
-  # herdr-core has no workspaces or tabs: the worker is a labelled terminal (docs/herdr-core.md)
-  [[ "$backend" == core ]] && placement="core"
+  # herdr-core has no workspaces or tabs: the worker is a labelled terminal (docs/herdr-core.md);
+  # on T3 Code it is a thread in its worktree's project (docs/t3.md)
+  [[ "$backend" == core || "$backend" == t3 ]] && placement="$backend"
   [[ "$placement" == tab && -z "${HERDR_WORKSPACE_ID:-}" ]] && die "--tab needs HERDR_WORKSPACE_ID (run inside a herdr pane)"
   [[ "$name" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || die "name must match [a-z][a-z0-9_-]{0,31}"
   [[ -n "$repo" && -n "$brief" ]] || die "usage: orch start <name> --repo <alias> --brief <file>"
   [[ "$repo" =~ ^[A-Za-z0-9._-]+$ ]] || die "repo alias must match [A-Za-z0-9._-]+"
   [[ -f "$brief" ]] || die "brief not found: $brief"
-  if [[ "$backend" == core ]]; then need hc; else need herdr; fi
+  case "$backend" in core) need hc;; t3) need t3;; *) need herdr;; esac
   need dev; need python3
   [[ -d "$ORCH_HOME/$name" ]] && die "worker '$name' already exists (orch done $name first)"
 
@@ -198,6 +199,11 @@ PY
     pane=$(mux spawn --cwd "$worktree" --name "$name" --group "$(basename "$worktree")" --kind "$kind" \
              --label "fleet.by=$by" -- "$kind" "${args[@]}") \
       || { echo "failed: couldn't start $kind in herdr-core" >> "$dir/status"; die "hc couldn't start $kind for $name"; }
+  elif [[ "$backend" == t3 ]]; then
+    # a thread starts on its first message: the brief, so there is no composer to wait for
+    pane=$(mux spawn --cwd "$worktree" --name "$name" --group "$(basename "$worktree")" --kind "$kind" \
+             ${by:+--label "fleet.by=$by"} -- "$kind" "${args[@]}" "$(cat "$dir/brief.md")") \
+      || { echo "failed: couldn't start $kind in T3 Code" >> "$dir/status"; die "T3 Code couldn't start $kind for $name"; }
   fi
   # Record the worker before anything else can fail, so `orch status/done` can clean up a bad start.
   printf 'name=%s\nkind=%s\nrepo=%s\nplacement=%s\nworkspace=%s\ntab=%s\npane=%s\nworktree=%s\nstarted=%s\nby=%s\nmux=%s\n' \
@@ -206,6 +212,12 @@ PY
   # A start that can't hand over the brief is a failed worker: say so in the status log too,
   # so `orch wait` and `orch status` don't wait on it.
   fail() { echo "failed: $1" >> "$dir/status"; die "$1 (pane $pane; then: fleet mux send $name \"\$(cat $dir/brief.md)\")"; }
+  if [[ "$backend" == t3 ]]; then
+    echo "$(date -u +%FT%TZ) started kind=$kind effort=$effort placement=$placement sends=1" >> "$dir/events.log"
+    echo "started $name ($kind) as $pane -> $worktree"
+    warn_no_watcher
+    return
+  fi
   if [[ "$backend" != core ]]; then
     herdr agent start "$name" --kind "$kind" --pane "$pane" --timeout 90000 -- "${args[@]}" >/dev/null \
       || echo "orch: agent start reported not-ready; waiting for the composer" >&2
@@ -349,21 +361,23 @@ cmd_done() {
   local quit="/quit"; [[ "$kind" == claude || "$kind" == opencode ]] && quit="/exit"
   local meta="$ORCH_HOME/$name/meta" placement; placement=$(sed -n 's/^placement=//p' "$meta")
   wmux "$name" keys "$name" esc >/dev/null 2>&1 || true
-  if [[ "$placement" == core ]]; then
+  if [[ "$placement" == t3 ]]; then
+    :  # a thread has no program to quit: forgetting it below is all fleet can do (archive it in the app)
+  elif [[ "$placement" == core ]]; then
     wmux "$name" send "$name" "$quit" >/dev/null 2>&1 || true
   else
     herdr pane send-text "$(sed -n 's/^pane=//p' "$meta")" "$quit" >/dev/null 2>&1 || true
     sleep 1; herdr pane send-keys "$(sed -n 's/^pane=//p' "$meta")" enter >/dev/null 2>&1 || true
   fi
   sleep 2
-  if [[ "$placement" == tab || "$placement" == core ]]; then
+  if [[ "$placement" == tab || "$placement" == core || "$placement" == t3 ]]; then
     # Tab or core: close the tab / terminal, then remove the worktree ourselves (dev has no context for it).
     local tab wt repo_alias repo_path branch base
     tab=$(sed -n 's/^tab=//p' "$meta"); wt=$(sed -n 's/^worktree=//p' "$meta"); repo_alias=$(sed -n 's/^repo=//p' "$meta")
     repo_path=$(command dev repos --json | pick repos "alias=$repo_alias" path)
     base=$(command dev repos --json | pick repos "alias=$repo_alias" defaultBranch)
     branch=$(git -C "$wt" branch --show-current 2>/dev/null || true)
-    if [[ "$placement" == core ]]; then wmux "$name" close "$name" >/dev/null 2>&1 || true
+    if [[ "$placement" == core || "$placement" == t3 ]]; then wmux "$name" close "$name" >/dev/null 2>&1 || true
     elif [[ -n "$tab" ]]; then herdr tab close "$tab" >/dev/null 2>&1 || true; fi
     sleep 1
     if [[ "${1:-}" != "--force" && -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ]]; then

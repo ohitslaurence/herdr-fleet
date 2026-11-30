@@ -566,7 +566,18 @@ class T3:
                 rows.append(self._row(t, d["threads"], path))
         return rows
 
+    def ref(self, ref):
+        """A thread id for ref: a thread id, or the name fleet gave a thread (orch drives a worker
+        by its name); the newest of that name wins."""
+        if ref.startswith("mcp:") or re.fullmatch(r"[0-9a-f-]{36}", ref):
+            return ref
+        named = [k for k, v in self._load()["threads"].items() if v.get("name") == ref]
+        if not named:
+            raise MuxDown(f"no T3 thread fleet knows as {ref!r}")
+        return named[-1]
+
     def _show(self, ref, messages=None):
+        ref = self.ref(ref)
         args = ["thread", "show", ref, "--json"] + (["--messages", str(messages)] if messages else [])
         d = _json("t3", args, timeout=30)
         return d if messages else d.get("thread")
@@ -581,7 +592,7 @@ class T3:
         return "\n".join(text.splitlines()[-(lines or 60):]) + "\n"
 
     def send(self, ref, text):
-        _call("t3", ["thread", "send", ref, text], timeout=60)
+        _call("t3", ["thread", "send", self.ref(ref), text], timeout=60)
 
     def keys(self, ref, *keys):
         raise MuxDown("a T3 thread takes messages, not keys")
@@ -590,6 +601,7 @@ class T3:
         return False  # the T3 app shows a thread
 
     def rename(self, ref, name):
+        ref = self.ref(ref)
         self._save(lambda d: d["threads"].setdefault(ref, {}).update(name=name))
 
     def rename_group(self, group, name):
@@ -624,10 +636,12 @@ class T3:
         return ref
 
     def label(self, ref, **kv):
+        ref = self.ref(ref)
         self._save(lambda d: d["threads"].setdefault(ref, {}).setdefault("labels", {}).update(kv))
 
     def close(self, ref):
         """Forget the thread. The CLI can't stop or archive one: settle or archive it in the app."""
+        ref = self.ref(ref)
         self._save(lambda d: d["threads"].pop(ref, None))
 
 
