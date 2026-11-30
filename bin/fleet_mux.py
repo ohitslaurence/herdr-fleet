@@ -520,6 +520,33 @@ def t3_threads(home=None):
     return out
 
 
+def t3_worktrees_root():
+    return os.path.join(os.environ.get("T3CODE_HOME") or os.path.expanduser("~/.t3"), "worktrees")
+
+
+def t3_bootstrap(wt):
+    """Run `dev bootstrap` (env files, warm caches, install, then node_modules/.fleet-ready) in a
+    worktree T3 made, once, in the background: T3 makes worktrees with none of dev's setup. Claimed
+    by fleet-setup.log in the worktree's git dir (never its files), which the setup logs to.
+    The log's path when this call started it, else None."""
+    import subprocess, time
+    try:
+        gitdir = subprocess.run(["git", "-C", wt, "rev-parse", "--absolute-git-dir"], capture_output=True,
+                                text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if not gitdir:
+        return None
+    log = os.path.join(gitdir, "fleet-setup.log")
+    try:
+        with open(log, "x") as f:  # exclusive create: one setup per worktree, whoever gets here first
+            f.write(time.strftime("%Y-%m-%dT%H:%M:%S dev bootstrap\n"))
+    except FileExistsError:
+        return None
+    subprocess.run(["sh", "-c", 'cd "$1" && ( dev bootstrap </dev/null >>"$2" 2>&1 & )', "sh", wt, log], check=False)
+    return log
+
+
 class T3:
     """T3 Code threads. T3 owns them: a project is a folder (fleet registers each repo), and a
     thread runs in that folder or in a worktree T3 made for it. fleet reads T3's database to list
@@ -655,7 +682,10 @@ class T3:
     def rename_group(self, group, name):
         pass
 
-    def spawn(self, argv, cwd, name=None, labels=None, group=None, kind=None):
+    def spawn(self, argv, cwd, name=None, labels=None, group=None, kind=None, worktree=None, branch=None):
+        """Start a thread on argv's first instruction in the project at cwd (added if new); with
+        worktree (a branch, tag or commit) T3 makes the thread its own worktree from it, on
+        branch. The thread id; T3.worktree(id) is where it runs."""
         provider, model, options, message = t3_launch(kind, argv)
         model = model or t3_default_model(provider)
         if not model:
@@ -668,6 +698,8 @@ class T3:
             args += ["--option", f"{k}={v}"]
         if name:
             args += ["--title", name]
+        if worktree:
+            args += ["--worktree", worktree] + (["--branch", branch] if branch else [])
         try:
             out = _json("t3", args, timeout=120)
         except MuxDown as e:
@@ -682,6 +714,19 @@ class T3:
         labels = dict(labels or {}, **({GROUP: group} if group else {}), **({KIND: kind} if kind else {}))
         self._save(lambda d: d["threads"].__setitem__(ref, {"name": name, "kind": kind, "cwd": project, "labels": labels}))
         return ref
+
+    def worktree(self, ref, wait=0):
+        """The folder a thread runs in: its own worktree, else its project's. T3 makes a new
+        thread's worktree just after `thread start` returns: wait up to `wait` seconds for it."""
+        import time
+        ref, deadline = self.ref(ref), time.monotonic() + wait
+        while True:
+            t = next((t for t in t3_threads(self.home) if t["threadId"] == ref), None)
+            if t and (t.get("worktreePath") or time.monotonic() >= deadline):
+                return t.get("worktreePath") or t.get("projectRoot")
+            if not t and time.monotonic() >= deadline:
+                raise MuxDown(f"no live T3 thread {ref}")
+            time.sleep(0.25)
 
     def label(self, ref, **kv):
         ref = self.ref(ref)

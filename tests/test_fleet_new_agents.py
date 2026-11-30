@@ -197,42 +197,43 @@ class SetupMarker(unittest.TestCase):
 
 
 class OnT3(unittest.TestCase):
-    """On T3 Code the agent is a thread in the worktree's project that always starts on the
-    sentence; setup runs in the background and the thread is told where its log is."""
+    """On T3 Code the session is a thread in the repo's T3 project, in a worktree T3 makes from the
+    default branch on fleet's branch name; it starts on the sentence plus the setup note, and
+    setup starts there in the background."""
 
-    def start(self, installs):
-        wt = tempfile.mkdtemp()
-        spawned = {}
+    def start(self, repos=("api",), flags=()):
+        spawned, booted, noted = {}, [], []
 
         class FakeT3:
             def spawn(self, argv, cwd, **k):
                 spawned.update(argv=argv, cwd=cwd, **k)
                 return "mcp:7"
-        d = {"slug": "fix-login", "repos": ["api"], "ms": 1, "via": "test"}
-        out = io.StringIO()
-        with mock.patch.object(N.fleet_mux, "T3", FakeT3), mock.patch.object(N, "launch_cmd", lambda k, m, t, send, i: ["claude", t]), \
-                contextlib.redirect_stdout(out):
-            N.start_on_t3(d, wt, {"api": {"path": "/r/api"}}, [(wt, "echo installed")] if installs else [], [],
-                          "claude", None, "fix the login test", False, 0)
-        return wt, spawned, out.getvalue()
 
-    def test_the_thread_starts_on_the_sentence(self):
-        wt, spawned, out = self.start(installs=False)
-        self.assertEqual(spawned["argv"], ["claude", "fix the login test"])
-        self.assertEqual((spawned["cwd"], spawned["name"], spawned["kind"]), (wt, "fix-login", "claude"))
-        self.assertEqual(spawned["labels"]["fleet.task"], "fix-login")
+            def worktree(self, ref, wait=0):
+                return os.path.join(N.fleet_mux.t3_worktrees_root(), "api", "t3-1")
+        d = {"slug": "fix-login", "repos": list(repos), "note": "fix it", "ms": 1, "via": "test"}
+        out = io.StringIO()
+        with mock.patch.object(N.fleet_mux, "T3", FakeT3), mock.patch.object(N.fleet_mux, "t3_bootstrap", booted.append), \
+                mock.patch.object(N, "set_note", lambda p, t: noted.append((p, t))), \
+                mock.patch.object(N, "launch_cmd", lambda k, m, t, send, i: ["claude", t]), \
+                mock.patch.object(N, "branch_name", lambda a, t: f"{a}__{t}"), contextlib.redirect_stdout(out):
+            N.start_on_t3(d, {"api": {"path": "/r/api", "defaultBranch": "dev"}, "web": {"path": "/r/web"}},
+                          list(flags), "claude", None, "fix the login test", 0)
+        return spawned, booted, noted, out.getvalue()
+
+    def test_the_thread_gets_a_t3_worktree_in_the_repo_project(self):
+        spawned, booted, noted, out = self.start()
+        self.assertEqual((spawned["cwd"], spawned["worktree"], spawned["branch"]), ("/r/api", "origin/dev", "api__fix-login"))
+        self.assertEqual((spawned["name"], spawned["kind"]), ("fix-login", "claude"))
+        self.assertTrue(spawned["argv"][1].startswith("fix the login test\n\n(Setup:"))
+        wt = os.path.join(N.fleet_mux.t3_worktrees_root(), "api", "t3-1")
+        self.assertEqual(booted, [wt])
+        self.assertEqual(noted, [(wt, "fix it")])
         self.assertIn("as mcp:7", out)
 
-    def test_setup_runs_in_the_background_and_the_thread_hears_of_it(self):
-        wt, spawned, _ = self.start(installs=True)
-        self.assertIn(N.T3_SETUP_LOG, spawned["argv"][1])
-        marker = os.path.join(wt, "node_modules", ".fleet-ready")
-        for _ in range(100):
-            if os.path.exists(marker):
-                break
-            subprocess.run(["sleep", "0.05"])
-        self.assertEqual(Path(marker).read_text().strip(), "0")
-        self.assertIn("installed", Path(wt, N.T3_SETUP_LOG).read_text())
+    def test_one_repo_per_thread(self):
+        with self.assertRaises(SystemExit):
+            self.start(repos=("api", "web"))
 
 
 if __name__ == "__main__":
