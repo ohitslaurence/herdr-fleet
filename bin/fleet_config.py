@@ -127,9 +127,12 @@ DEFAULTS = {
     # Which multiplexer hosts the agents: "herdr" (the herdr TUI), "core" (herdr-core, `hc`, which
     # the Herdr app runs on) or "t3" (T3 Code, in progress: docs/t3.md). FLEET_MUX overrides it for
     # one command. See docs/herdr-core.md.
+    # also: other backends whose agents fleet still lists, drives and watches while you move off
+    # them (e.g. backend = "t3", also = ["herdr"]); new work starts on `backend`. FLEET_MUX_ALSO
+    # (comma-separated) overrides it; a command run with FLEET_MUX sees only that backend.
     # space: one Herdr app space (its id) for all fleet's core terminals; "" = a space per worktree
     # (orch workers join their orchestrator's). The app hides a terminal that has no space.
-    "mux": {"backend": "herdr", "space": ""},
+    "mux": {"backend": "herdr", "also": [], "space": ""},
     # Agent harnesses fleet new can start (the program, not the model). Built-ins know only their
     # own command, flags and how to list models; add others as [kinds.<name>]. `names` are words
     # that name the harness itself. Models are separate: each harness's list, plus your own
