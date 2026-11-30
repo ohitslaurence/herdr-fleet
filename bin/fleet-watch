@@ -438,7 +438,7 @@ class Watch:
         cfg, s = self.cfg, self.s
         live = agents()
         import fleet_mux
-        if fleet_mux.is_t3():
+        if "t3" in fleet_mux.backends():
             set_up_t3_worktrees(live, self.say, self.dry)
         by_pane = {a["pane_id"]: a for a in live}
         infos = {a["pane_id"]: git_info(a["cwd"]) if a.get("cwd") else None for a in live}
@@ -703,7 +703,7 @@ def cmd_watch(argv):
             status["event_wakes"] += 1
             wake.set()
 
-        ev = fleet_serve.events_for_backend()(lambda: [a["pane_id"] for a in agents()], on_change, w.say).start()
+        ev = fleet_serve.AllEvents(on_change, w.say).start()
 
         def op_rows():
             return refresher.rows or refresher.collect()
