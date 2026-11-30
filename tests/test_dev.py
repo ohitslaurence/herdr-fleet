@@ -557,6 +557,35 @@ class CoreContexts(unittest.TestCase):
         self.assertEqual([t["address"] for t in ctx["terminals"]], ["t1", "t2", "t3"])
 
 
+
+class T3Contexts(unittest.TestCase):
+    """T3 Code: a context is a worktree dev made a T3 project, with its threads' status rollup;
+    dev done stops tracking it."""
+
+    def setUp(self):
+        self.dev = load_dev_module()
+        self.state = os.path.join(tempfile.mkdtemp(), "t3.json")
+        self.t3 = lambda: self.dev.fleet_mux.T3(state=self.state)
+        patcher = mock.patch.dict(os.environ, {"FLEET_MUX": "t3"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_worktree_project_is_a_context(self):
+        wt = os.path.realpath(tempfile.mkdtemp())
+        rows = [{"pane_id": "mcp:1", "cwd": wt, "agent_status": "working"},
+                {"pane_id": "mcp:2", "cwd": wt, "agent_status": "blocked"},
+                {"pane_id": "mcp:9", "cwd": "/elsewhere", "agent_status": "idle"}]
+        t3 = self.t3()
+        with mock.patch.object(self.dev.fleet_mux, "_call"):
+            t3.project(wt, labels={"fleet.task": "fix", "fleet.repo_root": "/r/api"})
+        with mock.patch.object(self.dev.fleet_mux, "T3", lambda: t3), mock.patch.object(t3, "agents", lambda: rows):
+            (ctx,) = self.dev.core_contexts()
+            self.assertEqual((ctx["label"], ctx["agent_status"], ctx["worktree"]["repo_root"]), ("fix", "blocked", "/r/api"))
+            self.assertEqual([t["address"] for t in ctx["terminals"]], ["mcp:1", "mcp:2"])
+            self.dev.core_close(ctx)
+            self.assertEqual(self.dev.core_contexts(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -74,6 +74,11 @@ def agent_argv(kind, model=None):
     return argv
 
 
+# On T3 Code there is no shell tab: setup runs in the background and logs beside its marker.
+T3_SETUP_LOG = "node_modules/.fleet-setup.log"
+T3_SETUP_NOTE = ("Setup: dependencies are still installing in this worktree. Before running tests, builds or "
+                 "type checks, wait until node_modules/.fleet-ready exists. It holds the setup's exit status: if "
+                 f"that isn't 0, read {T3_SETUP_LOG} and fix the install before going on.")
 SETUP_NOTE = ("Setup: dependencies are still installing in this workspace's `shell` tab. Before running tests, "
               "builds or type checks, wait until node_modules/.fleet-ready exists. It holds the setup's exit "
               "status: if that isn't 0, read the shell tab and fix the install before going on.")
@@ -507,7 +512,7 @@ def classify(text, aliases, context=""):
 def open_sessions():
     """Agent panes that are working on something: what Jev compares a new request against."""
     try:
-        if fleet_mux.is_core():  # hc rows carry their own names; groups are worktree names
+        if fleet_mux.backend() in ("core", "t3"):  # rows carry their own names; groups are worktree names
             agents = fleet_mux.agents()
             names = {a["pane_id"]: a.get("label") for a in agents}
             labels = {a["workspace_id"]: (a.get("labels") or {}).get(fleet_mux.TASK) for a in agents}
@@ -866,7 +871,7 @@ def main(argv):
         print(f"  about  {d['note']}" + ("  (Haiku rewrites this in the background)" if d.get("polish") else ""))
         print(f"  agent  {'none' if '--no-agent' in flags else kind}"
               + (f" · model {model or 'default'}" if '--no-agent' not in flags else "")
-              + (f", starting on: \"{text}\"" if send else ", waiting for your first instruction"))
+              + (f", starting on: \"{text}\"" if send or fleet_mux.is_t3() else ", waiting for your first instruction"))
         if warn:
             print(f"  ⚠ {warn}")
         sp = (len(d["repos"]) == 1 and "--no-spare" not in flags and d["repos"][0] in spare_repos()
@@ -887,7 +892,9 @@ def main(argv):
                 + "enter = go · r repos · n name · d description · a agent · m model · "
                 + ("p don't send the sentence" if send else "p start it on the sentence") + " · q cancel › ").strip().lower()
         if a == "j" and dup:
-            if fleet_mux.is_core():
+            if fleet_mux.is_t3():
+                print(f"it's {dup['pane']}: open it in the T3 app")
+            elif fleet_mux.is_core():
                 print(f"it's {dup['pane']}: open it in the Herdr app, or `hc attach {dup['pane']}`")
             else:
                 run("herdr", "agent", "focus", dup["pane"], check=False)
@@ -969,6 +976,8 @@ def main(argv):
     set_note(primary, d["note"])
     if d.get("polish"):
         polish_later(primary, text, d["repos"])
+    if fleet_mux.is_t3():
+        return start_on_t3(d, primary, by_alias, installs, flags, kind, model, text, took, t_create)
     if fleet_mux.is_core():
         return start_on_core(d, primary, by_alias, installs, flags, kind, model, text, send, took, t_create)
     ws = workspace_for(primary)
@@ -1012,6 +1021,30 @@ def start_on_core(d, primary, by_alias, installs, flags, kind, model, text, send
                              labels=ctx_labels, group=group, kind=kind)
         except fleet_mux.MuxDown as e:
             die(f"worktree made at {primary} but herdr-core couldn't start {kind}: {e}")
+    how = "spare" if took else "new worktree"
+    print(f"started {d['slug']} in {primary}{f' as {ref}' if ref else ''}  ({how}, ready in "
+          f"{time.monotonic() - t_create:.1f} s; decided in {d.get('ms', '?')} ms via {d.get('via')})")
+
+
+def start_on_t3(d, primary, by_alias, installs, flags, kind, model, text, took, t_create):
+    """T3 Code: dev made the worktree a T3 project; setup runs in the background (logged in
+    T3_SETUP_LOG), and the agent is a thread there. A thread starts with a message, so it always
+    gets the sentence, with the setup note when setup is still running."""
+    if installs:
+        for wt, _ in installs:
+            os.makedirs(os.path.join(wt, "node_modules"), exist_ok=True)
+        log = shlex.quote(os.path.join(primary, T3_SETUP_LOG))
+        # backgrounded by the shell, which exits at once: setup outlives fleet new
+        subprocess.run(["sh", "-c", f"( {install_steps(installs)} ) </dev/null >>{log} 2>&1 &"], check=False)
+    ref = None
+    if "--no-agent" not in flags:
+        first = f"{text}\n\n({T3_SETUP_NOTE})" if installs else text
+        try:
+            ref = fleet_mux.T3().spawn(launch_cmd(kind, model, first, True, False), primary, name=d["slug"],
+                                       labels=fleet_mux.context_labels(primary, d["slug"], by_alias[d["repos"][0]]["path"]),
+                                       group=os.path.basename(primary), kind=kind)
+        except fleet_mux.MuxDown as e:
+            die(f"worktree made at {primary} but T3 Code couldn't start {kind}: {e}")
     how = "spare" if took else "new worktree"
     print(f"started {d['slug']} in {primary}{f' as {ref}' if ref else ''}  ({how}, ready in "
           f"{time.monotonic() - t_create:.1f} s; decided in {d.get('ms', '?')} ms via {d.get('via')})")
