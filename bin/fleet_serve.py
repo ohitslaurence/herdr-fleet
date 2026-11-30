@@ -393,10 +393,34 @@ class T3Events:
                 self.on_change(ref, now[ref])
 
 
-def events_for_backend():
-    """The event subscriber class for the configured multiplexer."""
+def events_for_backend(name=None):
+    """The event subscriber class for a multiplexer (the configured one by default)."""
     import fleet_mux
-    return {"core": CoreEvents, "t3": T3Events}.get(fleet_mux.backend(), HerdrEvents)
+    return {"core": CoreEvents, "t3": T3Events}.get(fleet_mux.backend(name), HerdrEvents)
+
+
+class AllEvents:
+    """One subscriber per backend fleet watches ([mux] also), as one: connected while the main
+    backend's is."""
+
+    def __init__(self, on_change, log=print, names=None):
+        import fleet_mux
+        names = names or fleet_mux.backends()
+        self.subs = [events_for_backend(n)(lambda n=n: [a["pane_id"] for a in fleet_mux.mux(n).agents()],
+                                           on_change, log) for n in names]
+
+    def start(self):
+        for s in self.subs:
+            s.start()
+        return self
+
+    @property
+    def connected(self):
+        return self.subs[0].connected
+
+    @property
+    def events(self):
+        return sum(s.events for s in self.subs)
 
 
 if __name__ == "__main__":

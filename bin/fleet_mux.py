@@ -8,7 +8,9 @@ Three backends behind the same verbs:
          own for every harness (see docs/t3.md).
 
 Pick with [mux] backend in the fleet config, or FLEET_MUX=herdr|core|t3 (the env wins); code that
-knows which backend a thing lives on passes it: mux("core").
+knows which backend a thing lives on passes it: mux("core"). [mux] also = ["herdr"] keeps the
+agents of other backends in view while you move off them: listed, driven and watched with the
+main one's, while new work starts on the main one.
 
 Every verb takes a ref: a herdr pane id or agent name, an hc address (t7, box/t7) or name, or a
 T3 thread id.
@@ -17,7 +19,7 @@ foreground_cwd, workspace_id, label, ...); on core pane_id is the hc address and
 fleet group. Status words are herdr's: idle, working, blocked, done, unknown.
 
 CLI (for bash callers such as orch), JSON out unless noted; help anywhere prints this:
-  fleet mux backend | here | agents | get <ref> | status <ref> (bare word)
+  fleet mux backend (the main one) | backends | here | agents | get <ref> | status <ref> (bare word)
   fleet mux read <ref> [--lines N] [--visible] (text) | send <ref> <text> | keys <ref> <key>...
   fleet mux spawn --cwd D [--name N] [--label k=v]... [--group G] [--kind K] -- <argv>...   (core, t3)
       t3: also [--worktree <branch|tag|commit> [--branch B]]: T3 makes the thread a worktree of the
@@ -70,17 +72,59 @@ class MuxDown(fleet_proc.HerdrDown):
         self.kind = kind
 
 
-def backend(override=None):
-    b = override or os.environ.get("FLEET_MUX")
-    if not b:
-        try:
-            import fleet_config
-            b = fleet_config.get("mux", "backend", "herdr")
-        except Exception:
-            b = "herdr"
+def _configured():
+    """([mux] backend, [mux] also) from the fleet config."""
+    try:
+        import fleet_config
+        return fleet_config.get("mux", "backend", "herdr"), list(fleet_config.get("mux", "also", []) or [])
+    except Exception:
+        return "herdr", []
+
+
+def _inside(env=None):
+    """The backend this process runs inside (its terminal or thread), innermost first, or None."""
+    env = os.environ if env is None else env
+    return ("t3" if env.get("T3CODE_THREAD_ID") else "core" if env.get("HC_TERMINAL_ID")
+            else "herdr" if env.get("HERDR_PANE_ID") else None)
+
+
+def _valid(b):
     if b not in BACKENDS:
         raise MuxDown(f"unknown mux backend {b!r} (want one of {', '.join(BACKENDS)})")
     return b
+
+
+def backend(override=None):
+    """The main backend: where new work starts. An agent still running in a backend you're moving
+    off ([mux] also) keeps that one as its main, so its dev, orch and fleet new work as before."""
+    if override or os.environ.get("FLEET_MUX"):
+        return _valid(override or os.environ.get("FLEET_MUX"))
+    main, extra = _configured()
+    inside = _inside()
+    return _valid(inside if inside in extra else main)
+
+
+def also():
+    """The other backends fleet still lists, drives and watches ([mux] backend and also, or
+    FLEET_MUX_ALSO), less the main one. None when FLEET_MUX picks one backend for a command."""
+    raw = os.environ.get("FLEET_MUX_ALSO")
+    if raw is not None:
+        names = raw.split(",")
+    elif os.environ.get("FLEET_MUX"):
+        return []
+    else:
+        main, extra = _configured()
+        names = [main, *extra]
+    first, out = backend(), []
+    for n in (x.strip() for x in names):
+        if n and n != first and n not in out:
+            out.append(_valid(n))
+    return out
+
+
+def backends():
+    """Every backend fleet watches: the main one first."""
+    return [backend(), *also()]
 
 
 def is_core(override=None):
@@ -738,9 +782,49 @@ class T3:
 
 
 def mux(name=None):
-    """The backend `name` names, else the configured one."""
+    """The backend `name` names, else the configured one (with any [mux] also: all of them)."""
+    if name is None and also():
+        return Several(backends())
     b = backend(name)
     return Core() if b == "core" else T3() if b == "t3" else Herdr()
+
+
+class Several:
+    """The main backend plus [mux] also, as one: agents from all of them (a backend that can't be
+    asked, other than the main one, adds none), each verb on a ref to the backend that knows the
+    ref, and everything else (spawn, groups) on the main one."""
+    REF_VERBS = ("get", "read", "send", "keys", "focus", "rename", "argv", "close", "label", "worktree")
+
+    def __init__(self, names):
+        self.muxes = [mux(n) for n in names]
+        self.name = self.muxes[0].name
+        self._owners = {}
+
+    def agents(self):
+        rows = list(self.muxes[0].agents())
+        for m in self.muxes[1:]:
+            try:
+                rows += m.agents()
+            except MuxDown:
+                pass
+        return rows
+
+    def owner(self, ref):
+        if ref not in self._owners:
+            self._owners[ref] = self.muxes[0]
+            for m in self.muxes:
+                try:
+                    if m.get(ref):
+                        self._owners[ref] = m
+                        break
+                except MuxDown:
+                    continue
+        return self._owners[ref]
+
+    def __getattr__(self, verb):
+        if verb in self.REF_VERBS:
+            return lambda ref, *a, **k: getattr(self.owner(ref), verb)(ref, *a, **k)
+        return getattr(self.muxes[0], verb)
 
 
 def agents():
@@ -802,6 +886,8 @@ def main(argv):
         m = mux()
         if cmd == "backend":
             print(backend())
+        elif cmd == "backends":
+            print(" ".join(backends()))
         elif cmd == "here":
             print(here() or "")
         elif cmd == "agents":
