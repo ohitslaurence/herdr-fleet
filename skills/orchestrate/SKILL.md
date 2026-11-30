@@ -1,15 +1,18 @@
 ---
 name: orchestrate
-description: Split work across several agents running in parallel (Claude, Codex, Kimi on opencode), each in its own herdr pane and worktree, and drive them to done with `orch`. Use when a task breaks into independent items (one per repo, PR, finding, service or file group), when you want second opinions from different models, or when the job is too big for one context; propose it to the user even if they didn't ask. Also when the user says fan out, parallelise, spin up agents or workers, or orchestrate. For a design that several models should draft and red-team into a consensus, use the design-council skill. Requires HERDR_ENV=1.
+description: Split work across several agents running in parallel (Claude, Codex, Kimi on opencode), each in its own worktree and its own pane, terminal or thread (herdr, herdr-core or T3 Code, whichever fleet runs on), and drive them to done with `orch`. Use when a task breaks into independent items (one per repo, PR, finding, service or file group), when you want second opinions from different models, or when the job is too big for one context; propose it to the user even if they didn't ask. Also when the user says fan out, parallelise, spin up agents or workers, or orchestrate. For a design that several models should draft and red-team into a consensus, use the design-council skill. Requires `orch` (herdr-fleet); `fleet mux backend` says where workers run.
 metadata:
   version: "{{FLEET_VERSION}}"
 ---
 
 # Orchestrate workers
 
-You are the orchestrator. Workers are separate agents in their own herdr
-panes and `dev` worktrees. You brief them, watch an append-only status log,
-read their reports, decide, and report the outcome to the user in plain terms.
+You are the orchestrator. Workers are separate agents in their own `dev`
+worktrees, each in its own herdr pane, herdr-core terminal or T3 Code thread
+(`fleet mux backend`). You brief them, watch an append-only status log, read
+their reports, decide, and report the outcome to the user in plain terms.
+Workers never message you: they write their status log and report, and you
+message them with `orch prompt`.
 
 Mechanics live in `orch` (see `orch` with no args). Workers run with permission
 checks off, whatever `agents.permissions` says: nobody is there to answer a prompt.
@@ -43,8 +46,8 @@ checks off, whatever `agents.permissions` says: nobody is there to answer a prom
    message where you ask to start them.
 3. **Start.** Ask the user before starting workers. Then
    `orch start <name> --repo <alias> --brief <file> [--role security] [--kind codex|claude|opencode] [--model M|<nickname>] [--effort xhigh]`.
-   One worker per independent item. Names: `[a-z][a-z0-9_-]*`, unique. Inside herdr, each worker becomes a tab of your workspace; add `--workspace` for separate workspaces.
-   Exit 1 "needs a human": relay the pane and the line to the user; do not
+   One worker per independent item. Names: `[a-z][a-z0-9_-]*`, unique. Inside herdr, each worker becomes a tab of your workspace; add `--workspace` for separate workspaces. On herdr-core it gets a terminal of its own; on T3 Code it is a thread in its worktree's project, started on the brief.
+   Exit 1 "needs a human": relay the worker and the line to the user; do not
    answer the dialog yourself.
 4. **Wait.** `orch wait`. It returns as soon as one of your
    workers finishes (done, failed, blocked, needs-decision) and prints its
@@ -72,19 +75,19 @@ checks off, whatever `agents.permissions` says: nobody is there to answer a prom
    a new brief that says exactly what to ship.
 7. **Close.** `orch done <name>` as soon as a worker is finished and you won't
    prompt it again (its work landed, was rejected, or its report is all you
-   need): it closes the worker's pane and removes its worktree. Don't wait
+   need): it closes the worker's pane (on T3: stops tracking its thread) and removes its worktree. Don't wait
    for the end to close them all. Before your final summary, every worker
    you started is closed, or named in the summary as kept open on purpose,
-   with why. Idle panes cost the user memory and attention. Keep a running
+   with why. Idle workers cost the user memory and attention. Keep a running
    summary for the user: outcome per worker, what needs their decision,
    what you did on their behalf.
 
 ## Rules
 
-- A herdr `idle` or `done` is not evidence the worker finished. Only a
-  terminal line in the status log is (`done`, `failed`, `blocked`,
-  `needs-decision`). Herdr shows idle while a harness sits in a long tool
-  call.
+- An `idle` or `done` from the multiplexer is not evidence the worker finished.
+  Only a terminal line in the status log is (`done`, `failed`, `blocked`,
+  `needs-decision`). herdr shows idle while a harness sits in a long tool
+  call, and a T3 thread is idle between turns.
 - Do not re-send a brief or prompt because a worker looks quiet. Read the
   log first.
 - Escalate to the user only for: a decision only they can make, a real
@@ -105,7 +108,15 @@ Phase 1, scout: workers investigate and write reports; no pushes. Phase 2,
 ship: for each approved recommendation, a new brief whose intent is the
 exact change, done = tests pass and a PR is open.
 
-## herdr gotchas
+## Backend notes
+
+T3 Code:
+- `orch done` can't archive the worker's thread (T3's CLI can't): tell the user which threads
+  to archive in the app, or leave them; they are idle.
+- `orch log` is the thread's latest messages, not a screen. A worker waiting on an approval
+  shows `blocked`: ask the user, don't answer it.
+
+herdr:
 
 - Closing a repo's primary workspace closes every linked worktree workspace and the agents in
   them. Check `herdr worktree list --workspace <id>` before closing anything; better, don't

@@ -1,6 +1,6 @@
 ---
 name: design-council
-description: Design something with a council of models, then red-team it to a consensus. Two or three designers on different harnesses (usually Claude and Codex, plus Kimi on opencode for security-related or high-stakes work) each design independently, attack each other's designs, revise, and you judge the result into one consensus design with the disagreements laid out. Use when the user asks for a design, an architecture, a plan or an approach worth getting right ("design X", "how should we build Y", "red-team this design", "get a few models to converge"), or when a decision is expensive to reverse. Builds on the orchestrate skill; requires HERDR_ENV=1.
+description: Design something with a council of models, then red-team it to a consensus. Two or three designers on different harnesses (usually Claude and Codex, plus Kimi on opencode for security-related or high-stakes work) each design independently, attack each other's designs, revise, and you judge the result into one consensus design with the disagreements laid out. Use when the user asks for a design, an architecture, a plan or an approach worth getting right ("design X", "how should we build Y", "red-team this design", "get a few models to converge"), or when a decision is expensive to reverse. Builds on the orchestrate skill; requires `orch` (herdr-fleet), on any backend fleet runs on (herdr, herdr-core or T3 Code).
 metadata:
   version: "{{FLEET_VERSION}}"
 ---
@@ -111,7 +111,7 @@ Where it goes:
   it per the repo's rules, and give the user the path.
 
 Then close the council: `orch done <name>` for every designer. Keep one only if the user wants to
-continue with it (say which and why). Never leave idle designer panes behind.
+continue with it (say which and why). Never leave idle designers behind.
 
 ## Rules
 
