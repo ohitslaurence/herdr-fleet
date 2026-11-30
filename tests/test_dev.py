@@ -559,34 +559,47 @@ class CoreContexts(unittest.TestCase):
 
 
 class T3Contexts(unittest.TestCase):
-    """T3 Code: a context is a worktree dev made a T3 project, with its threads' status rollup;
-    dev done stops tracking it."""
+    """T3 Code: a context is a worktree T3 made for a live thread, or one dev made by hand, with
+    its threads' status rollup; neither becomes a T3 project, and dev done forgets dev's own."""
 
     def setUp(self):
         self.dev = load_dev_module()
         from test_fleet_mux_t3 import make_t3_db
         d = tempfile.mkdtemp()
-        self.state, home = os.path.join(d, "t3.json"), os.path.join(d, "t3home")
-        make_t3_db(home)  # never the real ~/.t3
-        self.t3 = lambda: self.dev.fleet_mux.T3(state=self.state, home=home)
-        patcher = mock.patch.dict(os.environ, {"FLEET_MUX": "t3"})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.home, self.wt = os.path.join(d, "t3home"), os.path.join(d, "t3home", "worktrees", "api", "t3-a1")
+        make_t3_db(self.home, projects=[("p1", "/r/api", "api")], threads=[
+            {"id": "th1", "projectId": "p1", "title": "Fix login", "branch": "api__fix-login", "worktreePath": self.wt},
+            {"id": "th2", "projectId": "p1", "title": "Second look", "branch": "api__fix-login", "worktreePath": self.wt},
+            {"id": "th3", "projectId": "p1", "title": "Semantic", "branch": "t3/tidy-readme",
+             "worktreePath": os.path.join(self.home, "worktrees", "api", "t3-b2")},
+            {"id": "th4", "projectId": "p1", "title": "In the repo itself"}],
+            runs=[("th1", 1, "running")], requests=[("th2", None)])
+        self.t3 = self.dev.fleet_mux.T3(state=os.path.join(d, "t3.json"), home=self.home)
+        for patcher in (mock.patch.dict(os.environ, {"FLEET_MUX": "t3"}),
+                        mock.patch.object(self.dev.fleet_mux, "T3", lambda: self.t3),
+                        mock.patch.object(self.dev.fleet_mux, "_call")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def test_a_worktree_project_is_a_context(self):
+    def contexts(self):
+        return {c["label"]: c for c in self.dev.core_contexts()}
+
+    def test_t3_worktrees_are_contexts(self):
+        got = self.contexts()
+        self.assertEqual(sorted(got), ["fix-login", "tidy-readme"])  # th4 has no worktree
+        ctx = got["fix-login"]
+        self.assertEqual((ctx["worktree"]["checkout_path"], ctx["worktree"]["repo_root"], ctx["agent_status"]),
+                         (self.wt, "/r/api", "blocked"))
+        self.assertEqual([t["address"] for t in ctx["terminals"]], ["th1", "th2"])
+
+    def test_a_dev_worktree_is_remembered_not_a_project(self):
         wt = os.path.realpath(tempfile.mkdtemp())
-        rows = [{"pane_id": "mcp:1", "cwd": wt, "agent_status": "working"},
-                {"pane_id": "mcp:2", "cwd": wt, "agent_status": "blocked"},
-                {"pane_id": "mcp:9", "cwd": "/elsewhere", "agent_status": "idle"}]
-        t3 = self.t3()
-        with mock.patch.object(self.dev.fleet_mux, "_call"):
-            t3.project(wt, labels={"fleet.task": "fix", "fleet.repo_root": "/r/api"})
-        with mock.patch.object(self.dev.fleet_mux, "T3", lambda: t3), mock.patch.object(t3, "agents", lambda: rows):
-            (ctx,) = self.dev.core_contexts()
-            self.assertEqual((ctx["label"], ctx["agent_status"], ctx["worktree"]["repo_root"]), ("fix", "blocked", "/r/api"))
-            self.assertEqual([t["address"] for t in ctx["terminals"]], ["mcp:1", "mcp:2"])
-            self.dev.core_close(ctx)
-            self.assertEqual(self.dev.core_contexts(), [])
+        self.dev.core_open(self.dev.Repo("/r/api", "main"), wt, "by-hand")
+        self.dev.fleet_mux._call.assert_not_called()  # no `t3 project add`
+        ctx = self.contexts()["by-hand"]
+        self.assertEqual((ctx["worktree"]["checkout_path"], ctx["terminals"]), (wt, []))
+        self.dev.core_close(ctx)
+        self.assertNotIn("by-hand", self.contexts())
 
 
 if __name__ == "__main__":

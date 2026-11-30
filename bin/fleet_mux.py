@@ -583,36 +583,28 @@ class T3:
             change(d)
         fleet_state.update(self.state, apply, default={})
 
-    def project(self, path, labels=None):
-        """Make sure path is a T3 project (a thread runs at its project's root) and remember it,
-        with dev's context labels when it's a worktree."""
+    def project(self, path):
+        """Make sure path is a T3 project (a thread runs at its project's root or in a worktree
+        T3 makes from it) and remember it."""
         path = os.path.realpath(path)
         if path not in t3_project_roots(self.home):
             _call("t3", ["project", "add", path], timeout=60)
-        def remember(d):
-            if path not in d["projects"]:
-                d["projects"].append(path)
-            if labels:
-                d.setdefault("project_labels", {})[path] = dict(labels)
-        self._save(remember)
+        self._save(lambda d: d["projects"].append(path) if path not in d["projects"] else None)
         return path
 
-    def contexts(self):
-        """[(worktree, its context labels, its agent rows)] for each worktree project dev opened."""
-        d, rows = self._load(), self.agents()
-        out = []
-        for path, labels in (d.get("project_labels") or {}).items():
-            out.append((path, labels, [r for r in rows if r.get("cwd") == path]))
-        return out
+    def opened(self):
+        """{worktree: dev's context labels} for each worktree `dev` made by hand. T3 doesn't know
+        them (they aren't projects), so fleet remembers them until `dev done`."""
+        return dict(self._load().get("worktrees") or {})
 
-    def forget_project(self, path):
-        """Stop tracking a worktree project and its threads (the CLI can't remove a project that
-        has threads: archive them in the app)."""
+    def remember_worktree(self, path, labels):
+        self._save(lambda d: d.setdefault("worktrees", {}).__setitem__(os.path.realpath(path), dict(labels)))
+
+    def forget_worktree(self, path):
         path = os.path.realpath(path)
 
         def drop(d):
-            d["projects"] = [p for p in d["projects"] if p != path]
-            (d.get("project_labels") or {}).pop(path, None)
+            (d.get("worktrees") or {}).pop(path, None)
             d["threads"] = {k: v for k, v in d["threads"].items() if v.get("cwd") != path}
         self._save(drop)
 
@@ -626,8 +618,8 @@ class T3:
                 "label": meta.get("name") or t.get("title"), "terminal_title": t.get("title") or "",
                 "terminal_title_stripped": t.get("title") or "", "agent_session": None, "labels": labels,
                 "status_msg": t.get("status"), "pid": None, "state": t.get("status"),
-                "branch": t.get("branch"), "repo": t.get("projectTitle"),
-                "open_prs": len(t.get("pullRequests") or [])}
+                "branch": t.get("branch"), "repo": t.get("projectTitle"), "project_root": t.get("projectRoot"),
+                "t3_worktree": t.get("worktreePath"), "open_prs": len(t.get("pullRequests") or [])}
 
     def threads(self):
         """Live threads, less settled ones and subagents (T3 shows those under their parent)."""
