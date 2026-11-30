@@ -494,8 +494,9 @@ class T3:
             change(d)
         fleet_state.update(self.state, apply, default={})
 
-    def project(self, path):
-        """Make sure path is a T3 project (a thread runs at its project's root) and remember it."""
+    def project(self, path, labels=None):
+        """Make sure path is a T3 project (a thread runs at its project's root) and remember it,
+        with dev's context labels when it's a worktree."""
         path = os.path.realpath(path)
         try:
             _call("t3", ["thread", "list", "--project", path, "--json"], timeout=30)
@@ -503,8 +504,32 @@ class T3:
             if "No T3 Code project matches" not in str(e):
                 raise
             _call("t3", ["project", "add", path], timeout=60)
-        self._save(lambda d: d["projects"].append(path) if path not in d["projects"] else None)
+        def remember(d):
+            if path not in d["projects"]:
+                d["projects"].append(path)
+            if labels:
+                d.setdefault("project_labels", {})[path] = dict(labels)
+        self._save(remember)
         return path
+
+    def contexts(self):
+        """[(worktree, its context labels, its agent rows)] for each worktree project dev opened."""
+        d, rows = self._load(), self.agents()
+        out = []
+        for path, labels in (d.get("project_labels") or {}).items():
+            out.append((path, labels, [r for r in rows if r.get("cwd") == path]))
+        return out
+
+    def forget_project(self, path):
+        """Stop tracking a worktree project and its threads (the CLI can't remove a project that
+        has threads: archive them in the app)."""
+        path = os.path.realpath(path)
+
+        def drop(d):
+            d["projects"] = [p for p in d["projects"] if p != path]
+            (d.get("project_labels") or {}).pop(path, None)
+            d["threads"] = {k: v for k, v in d["threads"].items() if v.get("cwd") != path}
+        self._save(drop)
 
     def _row(self, t, mine, cwd=None):
         meta = mine.get(t.get("threadId")) or {}

@@ -49,16 +49,40 @@ Repos = dict[str, Repo]
 Context = dict  # one entry of `herdr workspace list` that has a linked worktree (on core: core_contexts)
 
 
-# ---------------------------------------------------------------- herdr-core
-# herdr-core has no workspaces: a context is a worktree plus the terminals labelled with it.
-# dev and fleet new label every terminal they start there (docs/herdr-core.md).
+# ---------------------------------------------------------------- herdr-core and T3 Code
+# Neither has herdr's workspaces. On herdr-core a context is a worktree plus the terminals labelled
+# with it; dev and fleet new label every terminal they start there (docs/herdr-core.md). On T3
+# Code it is a worktree registered as a T3 project, plus its threads (docs/t3.md).
 
 def on_core() -> bool:
-    return fleet_mux.is_core()
+    """No herdr workspaces: herdr-core or T3 Code."""
+    return fleet_mux.backend() in ("core", "t3")
+
+
+def on_t3() -> bool:
+    return fleet_mux.is_t3()
 
 
 def require_mux():
-    require_command("hc" if on_core() else "herdr")
+    require_command({"core": "hc", "t3": "t3"}.get(fleet_mux.backend(), "herdr"))
+
+
+def t3_contexts() -> list[Context]:
+    try:
+        found = fleet_mux.T3().contexts()
+    except fleet_mux.MuxDown as e:
+        die(f"T3 Code: {e}")
+    out = []
+    for wt, labels, rows in found:
+        ctx = {"workspace_id": os.path.basename(wt), "label": labels.get(fleet_mux.TASK) or os.path.basename(wt),
+               "worktree": {"checkout_path": wt, "repo_root": labels.get(fleet_mux.REPO_ROOT, ""),
+                            "is_linked_worktree": True},
+               "terminals": [{"address": r["pane_id"], "cwd": wt} for r in rows]}
+        for r in rows:
+            if URGENCY.index(r["agent_status"]) < URGENCY.index(ctx.get("agent_status") or "unknown"):
+                ctx["agent_status"] = r["agent_status"]
+        out.append(ctx)
+    return out
 
 
 def core_terminals() -> list[dict]:
@@ -69,6 +93,8 @@ def core_terminals() -> list[dict]:
 
 
 def core_contexts() -> list[Context]:
+    if on_t3():
+        return t3_contexts()
     by: dict[str, Context] = {}
     for t in core_terminals():
         labels = t.get("labels") or {}
@@ -92,8 +118,16 @@ URGENCY = ("blocked", "working", "done", "idle", "unknown")
 
 
 def core_open(repo: Repo, worktree_path: str, task: str, extra: list[tuple[str, str]] | None = None) -> str:
-    """A shell terminal for the context (and one per cross sibling), unless it has one already."""
+    """A shell terminal for the context (and one per cross sibling), unless it has one already.
+    On T3 Code: the worktree becomes a T3 project (threads there need no shell)."""
     group = os.path.basename(worktree_path)
+    if on_t3():
+        try:
+            fleet_mux.T3().project(worktree_path, labels=fleet_mux.context_labels(worktree_path, task, repo.path))
+        except fleet_mux.MuxDown as e:
+            die(f"T3 Code couldn't open {worktree_path} as a project: {e}")
+        print(worktree_path)
+        return group
     have = {t.get("cwd") for c in core_contexts() if same_path(c["worktree"]["checkout_path"], worktree_path)
             for t in c["terminals"]}
     shell = os.environ.get("SHELL") or "sh"
@@ -112,6 +146,9 @@ def core_open(repo: Repo, worktree_path: str, task: str, extra: list[tuple[str, 
 def core_close(ctx: Context):
     """End the context's terminals; this process's own last (it may be one of them)."""
     me = fleet_mux.here()
+    if on_t3():
+        fleet_mux.T3().forget_project(ctx["worktree"]["checkout_path"])
+        return
     refs = [t["address"] for t in ctx.get("terminals", [])]
     for ref in sorted(refs, key=lambda r: r == me):
         fleet_mux.Core().close(ref)

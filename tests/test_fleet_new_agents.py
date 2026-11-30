@@ -195,5 +195,45 @@ class SetupMarker(unittest.TestCase):
         self.assertNotEqual(read(gone), "0")  # a checkout that can't be entered is a failed setup too
 
 
+
+class OnT3(unittest.TestCase):
+    """On T3 Code the agent is a thread in the worktree's project that always starts on the
+    sentence; setup runs in the background and the thread is told where its log is."""
+
+    def start(self, installs):
+        wt = tempfile.mkdtemp()
+        spawned = {}
+
+        class FakeT3:
+            def spawn(self, argv, cwd, **k):
+                spawned.update(argv=argv, cwd=cwd, **k)
+                return "mcp:7"
+        d = {"slug": "fix-login", "repos": ["api"], "ms": 1, "via": "test"}
+        out = io.StringIO()
+        with mock.patch.object(N.fleet_mux, "T3", FakeT3), mock.patch.object(N, "launch_cmd", lambda k, m, t, send, i: ["claude", t]), \
+                contextlib.redirect_stdout(out):
+            N.start_on_t3(d, wt, {"api": {"path": "/r/api"}}, [(wt, "echo installed")] if installs else [], [],
+                          "claude", None, "fix the login test", False, 0)
+        return wt, spawned, out.getvalue()
+
+    def test_the_thread_starts_on_the_sentence(self):
+        wt, spawned, out = self.start(installs=False)
+        self.assertEqual(spawned["argv"], ["claude", "fix the login test"])
+        self.assertEqual((spawned["cwd"], spawned["name"], spawned["kind"]), (wt, "fix-login", "claude"))
+        self.assertEqual(spawned["labels"]["fleet.task"], "fix-login")
+        self.assertIn("as mcp:7", out)
+
+    def test_setup_runs_in_the_background_and_the_thread_hears_of_it(self):
+        wt, spawned, _ = self.start(installs=True)
+        self.assertIn(N.T3_SETUP_LOG, spawned["argv"][1])
+        marker = os.path.join(wt, "node_modules", ".fleet-ready")
+        for _ in range(100):
+            if os.path.exists(marker):
+                break
+            subprocess.run(["sleep", "0.05"])
+        self.assertEqual(Path(marker).read_text().strip(), "0")
+        self.assertIn("installed", Path(wt, N.T3_SETUP_LOG).read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
