@@ -564,8 +564,11 @@ class T3Contexts(unittest.TestCase):
 
     def setUp(self):
         self.dev = load_dev_module()
-        self.state = os.path.join(tempfile.mkdtemp(), "t3.json")
-        self.t3 = lambda: self.dev.fleet_mux.T3(state=self.state)
+        from test_fleet_mux_t3 import make_t3_db
+        d = tempfile.mkdtemp()
+        self.state, home = os.path.join(d, "t3.json"), os.path.join(d, "t3home")
+        make_t3_db(home)  # never the real ~/.t3
+        self.t3 = lambda: self.dev.fleet_mux.T3(state=self.state, home=home)
         patcher = mock.patch.dict(os.environ, {"FLEET_MUX": "t3"})
         patcher.start()
         self.addCleanup(patcher.stop)

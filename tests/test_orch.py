@@ -291,6 +291,7 @@ class StartAndWait(unittest.TestCase):
                    ORCH_HOME=os.path.join(self.fake, "state"),
                    PATH=f"{os.path.join(self.fake, 'bin')}:{os.path.join(ROOT, 'bin')}:{SYSTEM_PATH}")
         env.pop("HERDR_SOCKET_PATH", None)
+        env.pop("T3CODE_HOME", None)  # T3 lives under the fake HOME
         for k in ("FLEET_MUX", "HC_TERMINAL_ID"):
             if k not in extra:
                 env.pop(k, None)
