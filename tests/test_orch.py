@@ -345,7 +345,7 @@ class StartAndWait(unittest.TestCase):
     def test_t3_starts_a_thread_in_a_t3_worktree_on_the_brief_and_drives_it_by_name(self):
         from test_fleet_mux_t3 import make_t3_db
         wt = os.path.join(self.home, ".t3", "worktrees", "api", "t3-9")  # T3 makes it as the thread starts
-        make_t3_db(os.path.join(self.home, ".t3"), projects=[("p1", os.path.join(self.fake, "api"), "api")],
+        make_t3_db(os.path.join(self.home, ".t3"), projects=[("p1", os.path.realpath(os.path.join(self.fake, "api")), "api")],
                    threads=[{"id": "mcp:9", "projectId": "p1", "worktreePath": wt}])
         manifest = os.path.join(self.home, ".t3", "userdata", "model-manifest.json")
         with open(manifest, "w") as f:
@@ -355,7 +355,7 @@ class StartAndWait(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("started w1 (claude) as mcp:9", p.stdout)
         start = self.read("t3-start").splitlines()
-        self.assertEqual(start[2], os.path.join(self.fake, "api"))  # the repo's project, not a worktree of ours
+        self.assertEqual(start[2], os.path.realpath(os.path.join(self.fake, "api")))  # the repo's project, not a worktree of ours
         self.assertEqual(start[start.index("--worktree") + 1:start.index("--worktree") + 4],
                          ["origin/main", "--branch", "api__w1"])
         self.assertIn(BRIEF_FIRST, start[3])  # the brief is the thread's first message
