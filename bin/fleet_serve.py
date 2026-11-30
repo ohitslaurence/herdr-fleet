@@ -351,10 +351,52 @@ class CoreEvents:
                 p.kill()
 
 
+class T3Events:
+    """HerdrEvents for T3 Code, whose CLI has no event stream: polls fleet's threads every POLL_S
+    and calls on_change(thread, status) for each status that changed and on_change(thread, None)
+    for a thread that appeared or went. Not connected while T3 can't be asked."""
+
+    POLL_S = 10
+
+    def __init__(self, list_panes, on_change, log=print, poll=None):
+        self.on_change, self.log = on_change, log
+        self.poll = poll or (lambda: {a["pane_id"]: a["agent_status"] for a in __import__("fleet_mux").T3().agents()})
+        self.connected = self.was_connected = False
+        self.events = 0
+        self.seen = None
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True, name="t3-events").start()
+        return self
+
+    def _run(self):
+        while True:
+            try:
+                self.step()
+            except Exception as e:  # T3 down or restarting: say so, try again next poll
+                self.connected = False
+                self.log(f"t3 events: {type(e).__name__}: {e}"[:200])
+            time.sleep(self.POLL_S)
+
+    def step(self):
+        now = self.poll()
+        self.connected = self.was_connected = True
+        before, self.seen = self.seen, now
+        if before is None:
+            return
+        for ref in set(before) | set(now):
+            if ref not in before or ref not in now:
+                self.events += 1
+                self.on_change(ref, None)
+            elif before[ref] != now[ref]:
+                self.events += 1
+                self.on_change(ref, now[ref])
+
+
 def events_for_backend():
     """The event subscriber class for the configured multiplexer."""
     import fleet_mux
-    return CoreEvents if fleet_mux.is_core() else HerdrEvents
+    return {"core": CoreEvents, "t3": T3Events}.get(fleet_mux.backend(), HerdrEvents)
 
 
 if __name__ == "__main__":

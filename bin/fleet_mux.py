@@ -546,13 +546,18 @@ class T3:
     def agents(self):
         d = self._load()
         rows = []
-        for path in d["projects"]:
+
+        def listed(path):  # one CLI call per project, about a second each: run them side by side
             try:
-                threads = _json("t3", ["thread", "list", "--project", path, "--json"], timeout=30)
+                return path, _json("t3", ["thread", "list", "--project", path, "--json"], timeout=30)
             except MuxDown as e:
                 if "No T3 Code project matches" in str(e):
-                    continue  # removed in the app
+                    return path, []  # removed in the app
                 raise
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            found = list(pool.map(listed, d["projects"]))
+        for path, threads in found:
             for t in threads:
                 if t.get("settled") or t.get("relationshipToParent") == "subagent":
                     continue

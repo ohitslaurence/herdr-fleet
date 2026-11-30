@@ -141,5 +141,29 @@ class Backend(unittest.TestCase):
         self.assertEqual(p.stdout.strip(), "t3")
 
 
+
+class Events(unittest.TestCase):
+    """The watcher wakes on T3 by polling: a changed status, or a thread coming or going."""
+
+    def test_changes_wake_the_watcher(self):
+        import fleet_serve
+        snaps = iter([{"mcp:1": "working"}, {"mcp:1": "working"}, {"mcp:1": "idle", "mcp:2": "working"}, {"mcp:2": "working"}])
+        woke = []
+        ev = fleet_serve.T3Events(None, lambda ref, st: woke.append((ref, st)), poll=lambda: next(snaps))
+        for _ in range(4):
+            ev.step()
+        self.assertTrue(ev.connected)
+        self.assertEqual(sorted(woke[:2]), [("mcp:1", "idle"), ("mcp:2", None)])
+        self.assertEqual(woke[2:], [("mcp:1", None)])
+
+    def test_the_backend_picks_it(self):
+        import fleet_serve
+        os.environ["FLEET_MUX"] = "t3"
+        try:
+            self.assertIs(fleet_serve.events_for_backend(), fleet_serve.T3Events)
+        finally:
+            del os.environ["FLEET_MUX"]
+
+
 if __name__ == "__main__":
     unittest.main()
