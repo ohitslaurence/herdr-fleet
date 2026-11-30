@@ -11,7 +11,7 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
 - New (in progress): a T3 Code backend in `fleet mux` (`FLEET_MUX=t3`): agents run as T3 threads,
   one T3 project per worktree, with T3's status for every harness. `dev` and `fleet new` work on
   it (each worktree a T3 project, the agent a thread started on the sentence, setup in the
-  background); the watcher and orch don't yet. See docs/t3.md.
+  background), and the watcher polls T3 for status changes; orch doesn't yet. See docs/t3.md.
 
 - New: run the fleet on herdr-core (`hc`), the runtime the Herdr desktop and phone apps are built on.
   Set `[mux] backend = "core"` (or `FLEET_MUX=core`). orch, dev, fleet new, the watcher, ship,
