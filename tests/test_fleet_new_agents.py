@@ -227,7 +227,7 @@ class OnT3(unittest.TestCase):
         self.assertEqual((spawned["name"], spawned["kind"]), ("fix-login", "claude"))
         self.assertTrue(spawned["argv"][1].startswith("fix the login test\n\n(Setup:"))
         wt = os.path.join(N.fleet_mux.t3_worktrees_root(), "api", "t3-1")
-        self.assertEqual(booted, [wt])
+        self.assertEqual(booted, [])  # T3.spawn starts the setup once T3 has made the worktree
         self.assertEqual(noted, [(wt, "fix it")])
         self.assertIn("as mcp:7", out)
 

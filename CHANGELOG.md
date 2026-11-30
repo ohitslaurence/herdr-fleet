@@ -15,7 +15,8 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
   on its brief. fleet lists T3's threads from T3's database (read-only), so it sees every thread,
   including ones started in the app, by title. The watcher runs `dev bootstrap` once in each
   worktree T3 makes. `fleet new` on T3 starts the thread in the repo's T3 project with a new T3
-  worktree on fleet's branch name, instead of making the worktree its own project. See docs/t3.md.
+  worktree on fleet's branch name, instead of making the worktree its own project; orch workers
+  too. `fleet mux spawn --worktree/--branch` and `fleet mux worktree <ref>` expose it. See docs/t3.md.
 - The orchestrate and design-council skills no longer require herdr (`HERDR_ENV=1`): they work
   wherever `orch` does, including T3 Code threads.
 

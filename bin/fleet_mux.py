@@ -19,7 +19,10 @@ fleet group. Status words are herdr's: idle, working, blocked, done, unknown.
 CLI (for bash callers such as orch), JSON out unless noted; help anywhere prints this:
   fleet mux backend | here | agents | get <ref> | status <ref> (bare word)
   fleet mux read <ref> [--lines N] [--visible] (text) | send <ref> <text> | keys <ref> <key>...
-  fleet mux spawn --cwd D [--name N] [--label k=v]... [--group G] [--kind K] -- <argv>...   (core)
+  fleet mux spawn --cwd D [--name N] [--label k=v]... [--group G] [--kind K] -- <argv>...   (core, t3)
+      t3: also [--worktree <branch|tag|commit> [--branch B]]: T3 makes the thread a worktree of the
+      project at D, and fleet starts its setup
+  fleet mux worktree <ref> (t3, text): the folder the thread runs in, once T3 has made it
   fleet mux label <ref> k=v... (core) | close <ref>
 """
 import hashlib, json, os, re, sys
@@ -711,6 +714,10 @@ class T3:
         ref = out.get("threadId") or (out.get("thread") or {}).get("threadId")
         if not ref:
             raise MuxDown(f"unexpected answer from `t3 thread start`: {json.dumps(out)[:80]}")
+        if worktree:  # T3 makes it just after; set it up as soon as it's there (else the watcher will)
+            wt = self.worktree(ref, wait=60)
+            if wt.startswith(t3_worktrees_root() + os.sep):
+                t3_bootstrap(wt)
         labels = dict(labels or {}, **({GROUP: group} if group else {}), **({KIND: kind} if kind else {}))
         self._save(lambda d: d["threads"].__setitem__(ref, {"name": name, "kind": kind, "cwd": project, "labels": labels}))
         return ref
@@ -787,7 +794,7 @@ def _spawn_args(rest):
             if not eq or not k:
                 raise SystemExit(f"fleet mux spawn: --label takes key=value, not {v!r}")
             o["labels"][k] = val
-        elif f in ("--cwd", "--name", "--group", "--kind"):
+        elif f in ("--cwd", "--name", "--group", "--kind", "--worktree", "--branch"):
             o[f[2:]] = v
         else:
             raise SystemExit(f"fleet mux spawn: unknown flag {f}")
@@ -821,7 +828,13 @@ def main(argv):
             m.keys(*_need(rest, 2, "keys <ref> <key>..."))
         elif cmd == "spawn":
             argv_, o = _spawn_args(rest)
+            if ("worktree" in o or "branch" in o) and m.name != "t3":
+                raise SystemExit("fleet mux spawn: --worktree/--branch are T3 Code's (it makes the worktree)")
             print(m.spawn(argv_, o.pop("cwd", os.getcwd()), **o))
+        elif cmd == "worktree":
+            if m.name != "t3":
+                raise SystemExit("fleet mux worktree: only T3 Code makes worktrees for its threads")
+            print(m.worktree(_need(rest, 1, "worktree <ref>")[0], wait=60))
         elif cmd == "label":
             _need(rest, 2, "label <ref> k=v...")
             m.label(rest[0], **dict(a.partition("=")[::2] for a in rest[1:]))

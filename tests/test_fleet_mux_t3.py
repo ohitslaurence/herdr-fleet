@@ -2,6 +2,7 @@
 effort, first instruction), each worktree becomes a T3 project, status means what herdr's words
 mean, and fleet remembers the projects it made so it can list their threads."""
 import json, os, stat, subprocess, sys, tempfile, unittest
+from unittest import mock
 
 BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin")
 sys.path.insert(0, BIN)
@@ -143,6 +144,20 @@ class Backend(unittest.TestCase):
         self.assertEqual(start[-1][2:4], [self.work, "fix it"])
         self.assertIn("claude-opus-5-5", start[-1])
         self.assertEqual(start[-1][start[-1].index("--title") + 1], "fix")
+
+    def test_spawn_in_a_new_worktree_waits_for_it_and_sets_it_up(self):
+        root = os.path.join(self.dir, "t3home", "worktrees")
+        booted = []
+        with mock.patch.dict(os.environ, {"T3CODE_HOME": os.path.join(self.dir, "t3home")}), \
+                mock.patch.object(fleet_mux, "t3_worktrees_root", lambda: "/wt"), \
+                mock.patch.object(fleet_mux, "t3_bootstrap", booted.append):
+            ref = self.run_t3(lambda: self.t3.spawn(["claude", "--model", "opus", "fix it"], self.work, name="fix",
+                                                    kind="claude", worktree="origin/main", branch="api__fix"))
+        start = [c for c in self.calls() if c[:2] == ["thread", "start"]][-1]
+        self.assertEqual(start[start.index("--worktree"):start.index("--worktree") + 4],
+                         ["--worktree", "origin/main", "--branch", "api__fix"])
+        self.assertEqual((ref, booted), ("mcp:1", ["/wt/api-fix"]))  # the fixture's mcp:1 runs in /wt/api-fix
+        self.assertEqual(self.t3.worktree("mcp:2"), "/src/api")  # no worktree of its own: its project's folder
 
     def test_agents_are_every_live_thread_in_t3(self):
         self.spawn()

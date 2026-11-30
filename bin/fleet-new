@@ -1050,8 +1050,7 @@ def start_on_t3(d, by_alias, flags, kind, model, text, t_create):
     if not wt.startswith(fleet_mux.t3_worktrees_root() + os.sep):
         die(f"started {ref}, but T3 hadn't made its worktree after a minute (it runs in {wt} for now); "
             "the watcher sets the worktree up when it appears")
-    fleet_mux.t3_bootstrap(wt)
-    set_note(wt, d["note"])
+    set_note(wt, d["note"])  # T3.spawn started its setup
     if d.get("polish"):
         polish_later(wt, text, d["repos"])
     print(f"started {d['slug']} in {wt} as {ref}  (T3 worktree, ready in "
