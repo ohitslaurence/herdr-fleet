@@ -110,9 +110,22 @@ exact change, done = tests pass and a PR is open.
 
 ## Backend notes
 
-T3 Code:
-- `orch done` can't archive the worker's thread (T3's CLI can't): tell the user which threads
-  to archive in the app, or leave them; they are idle.
+T3 Code (`fleet mux backend` says `t3`; you're in a T3 thread if `T3CODE_THREAD_ID` is set):
+- Every `orch start` worker is a top-level thread in its repo's T3 project, one more row in the
+  user's sidebar. Keep the sidebar clean:
+  - Workers in your own repo: don't use orch. Use T3's `delegate_task` (`isolation: "worktree"`,
+    `mode: "async"`, provider and model in `target`; `orchestrator_capabilities` first). The
+    child nests under your thread, and its result wakes you: no status log, no `orch wait`.
+  - Workers in other repos, when your thread is in the `spritz` project (the folder holding
+    every repo; your working directory is that folder, not a git checkout): `delegate_task`
+    with `isolation: "shared"`, and start the task with "The user wants you to make your own
+    checkout: run `dev <repo> <task>` and work in the worktree it prints." The child nests
+    under your thread. T3 shows no diff for that checkout; the PR is the record. When its PR
+    lands or is rejected, `dev done <task>` removes the checkout.
+  - Workers in other repos from a thread in one repo's project need orch: each is a top-level
+    thread. As each one's work lands or is rejected, `orch done` it, then settle its thread
+    with your `t3_thread_organize` tool (`orch done` prints the id). Settle as you go, not at
+    the end. For a big cross-repo job, suggest the user start it in the `spritz` project next time.
 - `orch log` is the thread's latest messages, not a screen. A worker waiting on an approval
   shows `blocked`: ask the user, don't answer it.
 

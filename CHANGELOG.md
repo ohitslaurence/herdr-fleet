@@ -19,6 +19,10 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
   too. `fleet mux spawn --worktree/--branch` and `fleet mux worktree <ref>` expose it. `dev ls`
   and `dev done` see T3's worktrees, and `dev <repo> <task>` no longer makes each worktree a T3
   project. See docs/t3.md.
+- On T3 the orchestrate skill nests workers under the orchestrating thread with T3's
+  `delegate_task` (own repo: a T3 worktree; across repos: from the `spritz` project, each child
+  makes its own `dev` checkout) instead of flooding the sidebar with orch threads; `orch done`
+  prints the thread to settle. See docs/t3.md.
 - New: `[mux] also = ["herdr"]` keeps another backend's agents in view while you move off it:
   fleet lists, drives and watches both, agents still in herdr keep working on herdr, and new work
   starts on `[mux] backend`. `fleet mux backends` lists them. See docs/t3.md.
