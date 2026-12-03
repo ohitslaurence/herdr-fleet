@@ -8,6 +8,9 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
 
 ## Unreleased
 
+- New: ship state `base-red` (terminal). When the only failing checks fail on the base branch
+  too, ship no longer says `ci-red` (fix your checks): the review carries on, and once
+  everything else is done it stops at `base-red`, for the fix to land on the base first.
 - New (in progress): a T3 Code backend in `fleet mux` (`FLEET_MUX=t3`): agents run as T3 threads,
   one T3 project per repo, with T3's status for every harness. `dev` and `fleet new` work on
   it (the agent a thread started on the sentence, setup in the

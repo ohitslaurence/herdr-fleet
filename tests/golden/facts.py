@@ -38,6 +38,9 @@ class RecordedFacts:
         v = self._get("required")
         return set(v) if v is not None else None
 
+    def base_failing(self):
+        return set(self.calls.get("base_failing", []))  # fixtures from before base-red: none
+
     def deploy(self, sha):
         v = self._get(f"deploy:{sha}")
         if v[0] == "error":
@@ -84,6 +87,11 @@ class RecordedFacts:
             def required(self):
                 v = live.required()
                 calls["required"] = sorted(v) if v is not None else None
+                return v
+
+            def base_failing(self):
+                v = live.base_failing()
+                calls["base_failing"] = sorted(v)
                 return v
 
             def deploy(self, sha):
