@@ -178,7 +178,10 @@ def write_meta(directory, meta):
 def workers(home):
     """(state dir, meta dict, last status line) for every worker under home."""
     for path in sorted(Path(home).glob("*/meta")):
-        meta = dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
+        try:
+            meta = dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
+        except FileNotFoundError:  # `orch done` removed it meanwhile
+            continue
         lines = _read(path.parent / "status").splitlines()
         yield path.parent, meta, lines[-1] if lines else ""
 

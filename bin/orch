@@ -113,9 +113,13 @@ cmd_start() {
   [[ -f "$brief" ]] || die "brief not found: $brief"
   case "$backend" in core) need hc;; t3) need t3;; *) need herdr;; esac
   need dev; need python3
-  [[ -d "$ORCH_HOME/$name" ]] && die "worker '$name' already exists (orch done $name first)"
+  [[ -f "$ORCH_HOME/$name/meta" ]] && die "worker '$name' already exists (orch done $name first)"
 
-  local dir="$ORCH_HOME/$name"; mkdir -p "$dir"
+  local dir="$ORCH_HOME/$name"
+  [[ -d "$dir" ]] && rm -r "$dir"   # a start that died before recording the worker
+  mkdir -p "$dir"
+  # until the worker is recorded (meta), a failed start leaves nothing behind to block the name
+  trap '[[ -f "'"$dir"'/meta" ]] || rm -r "'"$dir"'"' EXIT
   : > "$dir/status"
 
   local ws pane worktree tab="" t3_branch="" t3_base="" repo_path=""
@@ -124,6 +128,8 @@ cmd_start() {
     # default branch, on fleet's branch name), so its path is known only after step 3
     ws=""
     repo_path=$(command dev repos --json | pick repos "alias=$repo" path)
+    [[ "$(git -C "$repo_path" rev-parse --is-bare-repository 2>/dev/null)" == true ]] && \
+      die "$repo is a bare clone ($repo_path): T3 Code makes worktrees only from a checkout. Start this worker on herdr (FLEET_MUX=herdr orch start ...), or from a T3 thread in your workspace project with delegate_task (orchestrate skill)"
     t3_base=$(command dev repos --json | pick repos "alias=$repo" defaultBranch)
     t3_branch=$(python3 "$(dirname "$(readlink -f "$0")")/fleet_paths.py" branch "$repo" "$name")
     worktree="your current working directory (a new git worktree on branch $t3_branch)"
@@ -178,7 +184,8 @@ PY
   # 3. start the agent in the pane
   # kinds.<kind>.model_flag "" = the harness can't take a model at launch (opencode v2), as in fleet new
   local model_flag; model_flag=$("$BIN/fleet" config get "kinds.$kind.model_flag" 2>/dev/null || echo --model)
-  if [[ -n "$model" && -z "$model_flag" ]]; then
+  # (T3 picks a thread's model itself, whatever the terminal harness can take)
+  if [[ -n "$model" && -z "$model_flag" && "$backend" != t3 ]]; then
     echo "orch: kinds.$kind.model_flag is \"\": $kind runs the model in its own config, not $model" >&2
     model=""
   fi
@@ -364,6 +371,9 @@ cmd_log() { wmux "$1" read "$1" --lines "${2:-80}"; }
 cmd_done() {
   local name="$1"; shift || true
   [[ -d "$ORCH_HOME/$name" ]] || die "unknown worker $name"
+  if [[ ! -f "$ORCH_HOME/$name/meta" ]]; then  # its start died before recording it: nothing to stop
+    rm -r "${ORCH_HOME:?}/$name"; echo "removed $name (its start never finished)"; return
+  fi
   local st; st=$(state_of "$name")
   if ! is_terminal "${st:-working}" && [[ "${1:-}" != "--force" ]]; then die "$name is not terminal (state: ${st:-working}); pass --force to stop it anyway"; fi
   # Quit the agent politely so the pane shell is all that's left.

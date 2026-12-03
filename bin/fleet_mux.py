@@ -485,16 +485,25 @@ def t3_launch(kind, argv):
 
 
 def t3_default_model(provider, home=None):
-    """T3's default chat model for a provider, else its first current model (its model manifest)."""
+    """T3's default chat model for a provider, else its first current model (its model manifest),
+    else the model of the newest thread on that provider (opencode isn't in the manifest)."""
     path = os.path.join(home or os.path.expanduser("~/.t3"), "userdata", "model-manifest.json")
     try:
         with open(path) as f:
             p = json.load(f)["manifest"]["providers"][provider]
     except (OSError, ValueError, KeyError, TypeError):
-        return None
+        p = {}
     chat = (p.get("defaults") or {}).get("chat")
     current = [m.get("slug") for m in p.get("models") or [] if m.get("status") == "current"]
-    return chat or (current[0] if current else None)
+    if chat or current:
+        return chat or current[0]
+    try:
+        row = t3_query("select json_extract(payload_json, '$.modelSelection.model') from orchestration_v2_projection_threads"
+                       " where json_extract(payload_json, '$.modelSelection.instanceId') = ?"
+                       " order by created_at desc limit 1", (provider,), home=home)
+    except MuxDown:
+        return None
+    return row[0][0] if row else None
 
 
 def t3_advertised(error, model):
