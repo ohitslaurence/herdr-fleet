@@ -12,6 +12,10 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
   production job or its deploy steps skipped), or failed when that deploy was cancelled while
   waiting for approval. It follows the later run that carries the work: gated, deploying, failed
   or deployed with it.
+- Fix: worktree setup (`dev bootstrap`, and the watcher for T3 worktrees) now sets up a repo
+  whose lockfiles sit one folder down (a project per folder), each of them, and still writes
+  `.fleet-ready` (failed if any did). A `packageManager` pin such as `bun@1.4.4` runs through
+  `mise exec` when the bun on PATH is another version, so setup no longer rewrites `bun.lock`.
 - New (in progress): a T3 Code backend in `fleet mux` (`FLEET_MUX=t3`): agents run as T3 threads,
   one T3 project per repo, with T3's status for every harness. `dev` and `fleet new` work on
   it (the agent a thread started on the sentence, setup in the
