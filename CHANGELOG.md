@@ -8,6 +8,10 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
 
 ## Unreleased
 
+- Fix: ship no longer calls a merge deployed when a newer push superseded its deploy (the
+  production job or its deploy steps skipped), or failed when that deploy was cancelled while
+  waiting for approval. It follows the later run that carries the work: gated, deploying, failed
+  or deployed with it.
 - Fix: worktree setup (`dev bootstrap`, and the watcher for T3 worktrees) now sets up a repo
   whose lockfiles sit one folder down (a project per folder), each of them, and still writes
   `.fleet-ready` (failed if any did). A `packageManager` pin such as `bun@1.4.4` runs through
