@@ -142,6 +142,7 @@ Once every finding has a verdict, `ship --act --wait` continues and marks the PR
 | `merged-into-base` | A stacked PR merged into its base branch, whose own PR (named in `detail:`) takes it to the default branch and watches that deploy. One line: PR, merged into which branch, carried by which PR. Then stop. |
 | `awaiting-human` | Clean and green, but policy needs a human merge. One line: PR URL + why. |
 | `needs-human` | Budget spent or review didn't converge, or after a merge something expected didn't happen (`detail:` says what: a workflow that never started, or a stacked PR whose code never reached the default branch because its base PR had already merged or was closed). Summarise what's still open in ≤5 lines and ask one question. |
+| `base-red` | Everything else is done, but the only failing checks fail on the base branch too, so this PR can't fix them. One line: PR, which checks, and the PR that fixes the base if you know it. Stop. Once that fix lands, merge or rebase the base in, push, and run `ship --act --wait` again. |
 | `deploy-gated` | A deploy waits for environment approval. Say so with the run URL. |
 | `deploy-failed` | Investigate the failed run; report. Never push to main to fix it. |
 | `closed` | Say so. |

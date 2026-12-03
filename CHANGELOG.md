@@ -8,6 +8,9 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
 
 ## Unreleased
 
+- New: ship state `base-red` (terminal). When the only failing checks fail on the base branch
+  too, ship no longer says `ci-red` (fix your checks): the review carries on, and once
+  everything else is done it stops at `base-red`, for the fix to land on the base first.
 - Fix: `orch start --kind opencode` on T3 Code no longer fails with "no model": orch passes
   `--model` through (a T3 thread takes one even though opencode's terminal harness can't), and
   without one T3's opencode model is the newest opencode thread's.

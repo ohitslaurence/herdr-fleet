@@ -55,7 +55,7 @@ WAITING = {"ci-running", "review-pending", "deploying", "cross-reviewing"}
 WAIT_DEFAULT_S = 540
 AFTER_DEPLOY_TIMEOUT_S = 600
 AFTER_DEPLOY_TAIL = 300  # characters of a failed run's output kept in the ledger
-TERMINAL = {"churn", "deployed", "merged-into-base", "awaiting-human", "needs-human", "closed", "deploy-failed", "deploy-gated"}
+TERMINAL = {"base-red", "churn", "deployed", "merged-into-base", "awaiting-human", "needs-human", "closed", "deploy-failed", "deploy-gated"}
 
 
 
@@ -194,6 +194,16 @@ def pr_files(o, r, n, pr):
 
 # ── state machine ────────────────────────────────────────────────────────────
 
+def base_failing(o, r, base):
+    """Names of the checks failing on the base branch's newest commit (check runs and statuses);
+    empty when GitHub can't say."""
+    runs = gh_json("api", f"repos/{o}/{r}/commits/{base}/check-runs?per_page=100") or {}
+    names = {c["name"] for c in runs.get("check_runs") or []
+             if c.get("conclusion") in ("failure", "timed_out", "startup_failure")}
+    st = gh_json("api", f"repos/{o}/{r}/commits/{base}/status") or {}
+    return names | {c["context"] for c in st.get("statuses") or [] if c.get("state") in ("failure", "error")}
+
+
 def checks_of(pr, head_seen_at=None, required=None, now=None, grace_min=CI_GRACE_MIN,
               required_start_min=REQUIRED_START_MIN):
     """-> {pending, failing, cancelled (run ids), optional_failing, all_pending}. Latest run per
@@ -211,7 +221,7 @@ def checks_of(pr, head_seen_at=None, required=None, now=None, grace_min=CI_GRACE
     since = head_seen_at or (nodes[0]["commit"]["committedDate"] if nodes else None)
     if not ctxs and nodes and since and age_minutes(since, now) < grace_min:
         return {"pending": ["(CI not registered yet)"], "failing": [], "cancelled": [], "optional_failing": [],
-                "all_pending": ["(CI not registered yet)"], "never_started": []}
+                "all_pending": ["(CI not registered yet)"], "never_started": [], "failing_names": []}
     latest = {}
     for c in ctxs:
         wf = (((c.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow") or {}).get("name")
@@ -220,7 +230,7 @@ def checks_of(pr, head_seen_at=None, required=None, now=None, grace_min=CI_GRACE
         if key not in latest or (c.get("startedAt") or "") >= (latest[key].get("startedAt") or ""):
             latest[key] = c
     gate_all = not required
-    pending, failing, cancelled, optional_failing, all_pending = [], [], set(), [], []
+    pending, failing, cancelled, optional_failing, all_pending, failing_names = [], [], set(), [], [], []
     for name, c in latest.items():
         gates = gate_all or c.get("isRequired") is True or (c.get("name") or c.get("context")) in required
         bad = None
@@ -247,6 +257,8 @@ def checks_of(pr, head_seen_at=None, required=None, now=None, grace_min=CI_GRACE
                 bad = f"{name} ({c.get('targetUrl')})"
         if bad:
             (failing if gates else optional_failing).append(bad)
+            if gates:
+                failing_names.append(c.get("name") or c.get("context"))
     never_started = []
     if not gate_all:
         seen = {c.get("name") or c.get("context") for c in latest.values()}
@@ -257,7 +269,8 @@ def checks_of(pr, head_seen_at=None, required=None, now=None, grace_min=CI_GRACE
             pending += [f"{x} (required, not started)" for x in missing]
             all_pending += [f"{x} (required, not started)" for x in missing]
     return {"pending": pending, "failing": failing, "cancelled": sorted(cancelled),
-            "optional_failing": optional_failing, "all_pending": all_pending, "never_started": never_started}
+            "optional_failing": optional_failing, "all_pending": all_pending, "never_started": never_started,
+            "failing_names": failing_names}
 
 
 def required_checks(o, r, base, max_age=600):
@@ -530,6 +543,9 @@ class LiveFacts:
     def required(self):
         return required_checks(self.o, self.r, self.pr["baseRefName"])
 
+    def base_failing(self):
+        return base_failing(self.o, self.r, self.pr["baseRefName"])
+
     def deploy(self, sha):
         return deploy_of(self.o, self.r, sha, self.pr.get("mergedAt"), self.pr["baseRefName"], self.pol)
 
@@ -609,7 +625,10 @@ def decide(f, now):
     pending, failing, cancelled = ci["pending"], ci["failing"], ci["cancelled"]
     if ci["optional_failing"]:
         s["optional_failing"] = ci["optional_failing"]
-    if failing:
+    # red only where the base branch is red too: another PR has to fix the base; the rest of
+    # the flow (review included) carries on, and the merge waits on the base
+    base_red = bool(failing) and set(ci["failing_names"]) <= f.base_failing()
+    if failing and not base_red:
         return out("ci-red", "fix the failing checks, push, then `ship --act --wait`", failing=failing)
     if ci["never_started"]:
         return out("needs-human", f"{pr['baseRefName']} requires {', '.join(ci['never_started'])}, which never started on "
@@ -630,6 +649,11 @@ def decide(f, now):
         return got
     if pending:
         return out("ci-running", "wait: `ship --wait`", pending=pending)
+    if base_red:
+        return out("base-red", f"wait: the only failing checks also fail on {pr['baseRefName']}, so this PR "
+                               f"can't fix them. Once a fix lands on {pr['baseRefName']}, merge or rebase it in, "
+                               "push, then `ship --act --wait`. Tell the user which PR fixes the base, if you know",
+                   failing=failing)
 
     if pr["isDraft"]:
         return out("draft-clean", "clean; mark ready: `ship --act`", act="ready")

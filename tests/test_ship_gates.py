@@ -70,6 +70,7 @@ class Gates(unittest.TestCase):
         self.addCleanup(setattr, S.R.Greptile, "installed", real)
         S.reviewer_available = lambda *a: False
         S.required_checks = lambda *a: None
+        S.base_failing = lambda *a: set()
         S.pr_files = lambda o, r, n, p: [f["path"] for f in p["files"]["nodes"]]
 
     def ev(self, p):
@@ -116,6 +117,21 @@ class Gates(unittest.TestCase):
 
     def test_draft_with_red_ci_fixes_ci_first(self):
         self.assertEqual(self.ev(dict(pr(checks=[check("COMPLETED", "FAILURE")]), isDraft=True))[0], "ci-red")
+
+    def test_red_only_where_the_base_is_red_reviews_on_then_waits_on_the_base(self):
+        red = [check("COMPLETED", "FAILURE")]
+        self.S.base_failing = lambda *a: {"ci"}
+        s = self.state(self.clean(checks=red))
+        self.assertEqual(s["state"], "base-red")
+        self.assertIn("also fail on main", s["next"])
+        self.assertIn("base-red", self.S.TERMINAL)
+        # the review still runs meanwhile: no review yet means review-pending, not base-red
+        self.assertNotEqual(self.ev(pr(checks=red))[0], "base-red")
+        # a failure of its own, beside the base's, is this PR's to fix
+        other = dict(check("COMPLETED", "FAILURE"), name="lint")
+        self.assertEqual(self.ev(self.clean(checks=red + [other]))[0], "ci-red")
+        self.S.base_failing = lambda *a: set()
+        self.assertEqual(self.ev(self.clean(checks=red))[0], "ci-red")
 
     def test_draft_without_a_review_bot_waits_for_ci_before_ready(self):
         self.S.load_policy = lambda r, *a: dict(POLICY, require_selfreview=False, review="none")
