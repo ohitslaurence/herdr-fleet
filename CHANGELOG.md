@@ -8,6 +8,10 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
 
 ## Unreleased
 
+- Fix: ship no longer calls a merge deployed when a newer push superseded its deploy (the
+  production job or its deploy steps skipped), or failed when that deploy was cancelled while
+  waiting for approval. It follows the later run that carries the work: gated, deploying, failed
+  or deployed with it.
 - New (in progress): a T3 Code backend in `fleet mux` (`FLEET_MUX=t3`): agents run as T3 threads,
   one T3 project per repo, with T3's status for every harness. `dev` and `fleet new` work on
   it (the agent a thread started on the sentence, setup in the
