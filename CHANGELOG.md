@@ -8,6 +8,12 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
 
 ## Unreleased
 
+- Fix: `orch start --kind opencode` on T3 Code no longer fails with "no model": orch passes
+  `--model` through (a T3 thread takes one even though opencode's terminal harness can't), and
+  without one T3's opencode model is the newest opencode thread's.
+- Fix: a failed `orch start` no longer leaves a half-made worker that blocks its name; `orch done`
+  removes one left by an older version, and `orch status` no longer crashes when a worker is
+  removed while it reads. On T3, a bare clone is refused up front with what to do instead.
 - Fix: ship no longer calls a merge deployed when a newer push superseded its deploy (the
   production job or its deploy steps skipped), or failed when that deploy was cancelled while
   waiting for approval. It follows the later run that carries the work: gated, deploying, failed
