@@ -14,6 +14,10 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
 - Fix: a failed `orch start` no longer leaves a half-made worker that blocks its name; `orch done`
   removes one left by an older version, and `orch status` no longer crashes when a worker is
   removed while it reads. On T3, a bare clone is refused up front with what to do instead.
+- Fix: worktree setup (`dev bootstrap`, and the watcher for T3 worktrees) now sets up a repo
+  whose lockfiles sit one folder down (a project per folder), each of them, and still writes
+  `.fleet-ready` (failed if any did). A `packageManager` pin such as `bun@1.4.4` runs through
+  `mise exec` when the bun on PATH is another version, so setup no longer rewrites `bun.lock`.
 - New (in progress): a T3 Code backend in `fleet mux` (`FLEET_MUX=t3`): agents run as T3 threads,
   one T3 project per repo, with T3's status for every harness. `dev` and `fleet new` work on
   it (the agent a thread started on the sentence, setup in the
