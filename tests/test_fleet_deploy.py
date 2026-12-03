@@ -112,5 +112,68 @@ class Actions(unittest.TestCase):
             D.provider("actoins", "/tmp")
 
 
+
+def job(name, conclusion="success", skipped_steps=()):
+    steps = [{"name": "Deploy", "conclusion": "skipped" if "Deploy" in skipped_steps else "success"},
+             {"name": "Post checkout", "conclusion": "skipped"}]
+    return {"name": name, "conclusion": conclusion, "steps": steps}
+
+
+class Superseded(unittest.TestCase):
+    """A newer push to main supersedes this merge's deploy: it's live once the newer run is."""
+    def status(self, own, later=(), jobs=None):
+        jobs = jobs or {}
+
+        def fake(*args):
+            if "view" in args:
+                return {"jobs": jobs.get(args[args.index("view") + 1], [])}
+            if "--commit" in args:
+                return [own]
+            if "--workflow" in args:
+                return list(later)
+            if "--branch" in args:
+                return history(*[["Deploy"]] * D.HISTORY_PUSHES)
+            return None
+        real, D.gh_json = D.gh_json, fake
+        try:
+            return D.Actions(tempfile.mkdtemp()).status("o", "r", SHA, ago(30), "main")
+        finally:
+            D.gh_json = real
+
+    def deploy(self, id, minutes, status="completed", conclusion="success"):
+        return dict(run("Deploy", status, conclusion, minutes), databaseId=id, url=f"https://x/{id}")
+
+
+    def test_skipped_production_job_waits_on_the_later_run(self):
+        own = self.deploy(1, 30)
+        jobs = {"1": [job("staging"), job("production", "skipped")], "2": [job("staging"), job("production")]}
+        state, detail = self.status(own, [own, self.deploy(2, 20, "waiting", None)], jobs)
+        self.assertEqual(state, "deploy-gated")
+        self.assertIn("https://x/2", detail)
+        self.assertEqual(self.status(own, [self.deploy(2, 20)], jobs)[0], "deployed")
+
+    def test_skipped_deploy_step_counts_too(self):
+        own = self.deploy(1, 30)
+        jobs = {"1": [job("production", skipped_steps=("Deploy",))], "2": [job("production")]}
+        self.assertEqual(self.status(own, [self.deploy(2, 20, "in_progress", None)], jobs)[0], "deploying")
+
+    def test_cancelled_while_waiting_is_not_a_failure_once_a_later_run_deploys(self):
+        own = self.deploy(1, 30, conclusion="cancelled")
+        self.assertEqual(self.status(own, [self.deploy(2, 20)])[0], "deployed")
+        self.assertEqual(self.status(own, [self.deploy(2, 20, conclusion="failure")])[0], "deploy-failed")
+        self.assertEqual(self.status(own)[0], "deploy-failed")  # nothing later: it really didn't deploy
+
+    def test_a_chain_of_superseded_runs_ends_at_the_one_that_ran(self):
+        own = self.deploy(1, 30)
+        jobs = {"1": [job("production", "skipped")], "2": [job("production", "skipped")], "3": [job("production")]}
+        later = [self.deploy(3, 10, "waiting", None), self.deploy(2, 20)]
+        self.assertIn("https://x/3", self.status(own, later, jobs)[1])
+
+    def test_work_that_never_runs_is_still_deployed(self):
+        own = self.deploy(1, 30)
+        jobs = {"1": [job("notify-failure", "skipped")], "2": [job("notify-failure", "skipped")]}
+        self.assertEqual(self.status(own, [self.deploy(2, 20)], jobs), ("deployed", "Deploy"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,8 @@ status(o, r, sha, merged_at, base) -> (state, detail), state one of:
   deploy-gated   a run waits for an environment approval
   deploy-failed  a run failed
   deployed       every run that started succeeded, and nothing expected is missing
+A run that a later push superseded (cancelled, or its deploy jobs or steps skipped) counts as the
+later run of the same workflow that did that work: the merge is live only once that one has.
   needs-human    something expected didn't happen: an always-run workflow never started, or a
                  run has been going far longer than deploys take
 
@@ -77,7 +79,7 @@ class Actions:
 
     def status(self, o, r, sha, merged_at, base):
         runs = gh_json("run", "list", "-R", f"{o}/{r}", "--commit", sha, "--json",
-                       "name,status,conclusion,url,event,createdAt", "-L", "50")
+                       "databaseId,name,status,conclusion,url,event,createdAt", "-L", "50")
         if runs is None:
             raise RuntimeError(f"can't list workflow runs for {o}/{r}@{sha[:7]}")
         runs = [x for x in runs if x["event"] in EVENTS]
@@ -87,20 +89,20 @@ class Actions:
         for x in runs:
             if x["name"] not in newest or x["createdAt"] > newest[x["name"]]["createdAt"]:
                 newest[x["name"]] = x
-        runs = list(newest.values())
+        runs = [self.carried(o, r, base, x) for x in newest.values()]
         failed = [x for x in runs if x["status"] == "completed" and x["conclusion"] not in ("success", "skipped", "neutral")]
         if failed:
-            return "deploy-failed", "; ".join(f"{x['name']}: {x['conclusion']} {x['url']}" for x in failed)
+            return "deploy-failed", "; ".join(f"{label(x)}: {x['conclusion']} {x['url']}" for x in failed)
         gated = [x for x in runs if x["status"] == "waiting"]
         if gated:
-            return "deploy-gated", "awaiting environment approval: " + "; ".join(f"{x['name']} {x['url']}" for x in gated)
+            return "deploy-gated", "awaiting environment approval: " + "; ".join(f"{label(x)} {x['url']}" for x in gated)
         running = [x for x in runs if x["status"] != "completed"]
         slow = [x for x in running if age_minutes(x["createdAt"]) > self.timeout_min]
         if slow:
             return "needs-human", (f"deploy still running after {self.timeout_min}+ min: "
                                    + "; ".join(f"{x['name']} {x['url']}" for x in slow))
         if running:
-            return "deploying", ", ".join(x["name"] for x in running)
+            return "deploying", ", ".join(label(x) for x in running)
         expected = self.expected(o, r, base, sha, merged_at) if base else None
         missing = sorted((expected or set()) - {x["name"] for x in runs})
         if young and (not runs or expected is None or missing):  # more may still start
@@ -110,7 +112,45 @@ class Actions:
                                    f"never started on this merge ({self.start_min}+ min)")
         if not runs:
             return "deployed", f"no workflow runs on the merge commit, and none run on every push to {base}"
-        return "deployed", ", ".join(x["name"] for x in runs)
+        return "deployed", ", ".join(label(x) for x in runs)
+
+    def skipped(self, o, r, run):
+        """The jobs, and steps of jobs that ran, that `run` skipped ("Post ..." cleanup aside)."""
+        if not run.get("databaseId"):
+            return set()
+        view = gh_json("run", "view", str(run["databaseId"]), "-R", f"{o}/{r}", "--json", "jobs") or {}
+        out = set()
+        for j in view.get("jobs") or []:
+            if j.get("conclusion") == "skipped":
+                out.add(j["name"])
+                continue
+            out |= {f"{j['name']} / {s['name']}" for s in j.get("steps") or []
+                    if s.get("conclusion") == "skipped" and not s["name"].startswith("Post ")}
+        return out
+
+    def carried(self, o, r, base, run):
+        """`run`, or the later run of its workflow on base that carries its work when a newer
+        push superseded it: cancelled, or skipped jobs/steps that a later run then ran."""
+        if run["status"] != "completed" or run["conclusion"] not in ("success", "cancelled") or not base:
+            return run
+        skipped = self.skipped(o, r, run)
+        if run["conclusion"] == "success" and not skipped:
+            return run
+        later = gh_json("run", "list", "-R", f"{o}/{r}", "--workflow", run["name"], "--branch", base,
+                        "--event", run["event"], "-L", "20",
+                        "--json", "databaseId,name,status,conclusion,url,event,createdAt") or []
+        for y in sorted((y for y in later if y["createdAt"] > run["createdAt"]), key=lambda y: y["createdAt"]):
+            if y["status"] == "completed" and y["conclusion"] == "cancelled":
+                continue  # superseded too
+            if (run["conclusion"] == "success" and y["status"] == "completed" and y["conclusion"] == "success"
+                    and not skipped - self.skipped(o, r, y)):
+                continue  # skipped the same work: superseded too, or that work never runs
+            return dict(y, name=run["name"], carried_by_later=True)
+        return run
+
+
+def label(run):
+    return run["name"] + (" (a later push's run, which superseded this merge's)" if run.get("carried_by_later") else "")
 
 
 class Off:
