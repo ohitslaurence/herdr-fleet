@@ -11,7 +11,6 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
 - New: ship state `base-red` (terminal). When the only failing checks fail on the base branch
   too, ship no longer says `ci-red` (fix your checks): the review carries on, and once
   everything else is done it stops at `base-red`, for the fix to land on the base first.
-||||||| 081a6ae
 - Fix: worktree setup (`dev bootstrap`, and the watcher for T3 worktrees) now sets up a repo
   whose lockfiles sit one folder down (a project per folder), each of them, and still writes
   `.fleet-ready` (failed if any did). A `packageManager` pin such as `bun@1.4.4` runs through
