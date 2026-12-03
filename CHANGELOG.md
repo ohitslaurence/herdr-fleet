@@ -8,6 +8,12 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
 
 ## Unreleased
 
+- Fix: `orch start --kind opencode` on T3 Code no longer fails with "no model": orch passes
+  `--model` through (a T3 thread takes one even though opencode's terminal harness can't), and
+  without one T3's opencode model is the newest opencode thread's.
+- Fix: a failed `orch start` no longer leaves a half-made worker that blocks its name; `orch done`
+  removes one left by an older version, and `orch status` no longer crashes when a worker is
+  removed while it reads. On T3, a bare clone is refused up front with what to do instead.
 - New (in progress): a T3 Code backend in `fleet mux` (`FLEET_MUX=t3`): agents run as T3 threads,
   one T3 project per repo, with T3's status for every harness. `dev` and `fleet new` work on
   it (the agent a thread started on the sentence, setup in the

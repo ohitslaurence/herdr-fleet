@@ -368,6 +368,39 @@ class StartAndWait(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(self.read("t3-sent"), "mcp:9 carry on\n")
 
+    def t3_api(self, threads=None):
+        from test_fleet_mux_t3 import make_t3_db
+        make_t3_db(os.path.join(self.home, ".t3"), projects=[("p1", os.path.realpath(os.path.join(self.fake, "api")), "api")],
+                   threads=threads or [{"id": "mcp:9", "projectId": "p1", "worktreePath": self.fake}])
+
+    def test_t3_opencode_gets_its_model_from_orch_or_its_last_thread(self):
+        # opencode's terminal harness takes no model (model_flag ""), but a T3 thread does
+        self.t3_api([{"id": "mcp:9", "projectId": "p1", "worktreePath": self.fake},
+                     {"id": "mcp:8", "projectId": "p1", "modelSelection": {"instanceId": "opencode", "model": "oc/kimi"}}])
+        brief = os.path.join(self.fake, "brief.md")
+        p = self.orch("start", "w1", "--repo", "api", "--brief", brief, "--kind", "opencode", "--model", "oc/k3",
+                      FLEET_MUX="t3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        start = self.read("t3-start").splitlines()
+        self.assertEqual(start[start.index("--model") + 1], "oc/k3")
+        p = self.orch("start", "w2", "--repo", "api", "--brief", brief, "--kind", "opencode", FLEET_MUX="t3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        start = self.read("t3-start").splitlines()
+        self.assertEqual(start[start.index("--model") + 1], "oc/kimi")  # T3's manifest has no opencode
+
+    def test_a_failed_start_leaves_nothing_that_blocks_the_name(self):
+        self.t3_api()
+        subprocess.run(["git", "init", "-q", "--bare", os.path.join(self.fake, "api")], check=True)
+        brief = os.path.join(self.fake, "brief.md")
+        p = self.orch("start", "w1", "--repo", "api", "--brief", brief, "--kind", "claude", FLEET_MUX="t3")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("bare clone", p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "state", "w1")))
+        os.makedirs(os.path.join(self.fake, "state", "ghost"))  # left by an older orch
+        p = self.orch("done", "ghost")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "state", "ghost")))
+
     def test_core_worker_is_driven_on_core_after_the_config_changes(self):
         self.screens(CLAUDE_COMPOSER, "✻ Thinking… (esc to interrupt)")
         self.orch("start", "w1", "--repo", "api", "--brief", os.path.join(self.fake, "brief.md"),
