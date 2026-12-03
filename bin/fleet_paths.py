@@ -23,7 +23,7 @@ CLI (for shell tools like orch):
   fleet_paths.py worktree <repo_path> <alias> <task>
   fleet_paths.py branch <alias> <task>
 """
-import getpass, json, os, re, shutil, subprocess, sys
+import getpass, json, os, re, shlex, shutil, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import fleet_config  # noqa: E402
@@ -196,14 +196,57 @@ def pick_lockfile(path):
                 found[0] if found else None)
 
 
-def setup_command(path):
-    """The shell command that sets up the checkout at `path`, or None without a lockfile: the
-    install, then each [setup] after step whose file exists."""
+def path_bun_version():
+    """The version of the bun on PATH, or None."""
+    try:
+        p = subprocess.run(["bun", "--version"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def pinned(path, cmd):
+    """`cmd` run with the bun version package.json's packageManager pins (bun@1.4.4), through
+    mise, when the bun on PATH is another version: a service's PATH (the watcher's) often finds
+    an older bun than the shell's, and its install rewrites the lockfile."""
+    try:
+        with open(os.path.join(path, "package.json")) as fh:
+            name, _, version = str(json.load(fh).get("packageManager") or "").partition("@")
+    except (OSError, ValueError, AttributeError):
+        return cmd
+    version = version.split("+")[0]
+    if name != "bun" or not version or not cmd.startswith("bun ") or not shutil.which("mise"):
+        return cmd
+    return cmd if path_bun_version() == version else f"mise exec bun@{version} -- {cmd}"
+
+
+def setup_one(path):
+    """The install and after steps for the checkout (or project folder) at `path`, or None."""
     picked = pick_lockfile(path)
     if not picked:
         return None
     after = [cmd for f, cmd in fleet_config.get("setup", "after", []) if os.path.exists(os.path.join(path, f))]
-    return " && ".join([picked[1], *after])
+    return " && ".join([pinned(path, picked[1]), *after])
+
+
+def setup_command(path):
+    """The shell command that sets up the checkout at `path`, or None without a lockfile: the
+    install, then each [setup] after step whose file exists. A repo with no lockfile at its root
+    but some one folder down (one project per folder) sets up each of those, all of them even
+    when one fails, and fails if any did."""
+    cmd = setup_one(path)
+    if cmd:
+        return cmd
+    try:
+        subs = sorted(e.name for e in os.scandir(path)
+                      if e.is_dir(follow_symlinks=False) and not e.name.startswith(".") and e.name != "node_modules")
+    except OSError:
+        return None
+    steps = [(d, setup_one(os.path.join(path, d))) for d in subs]
+    steps = [(d, c) for d, c in steps if c]
+    if not steps:
+        return None
+    return "rc=0; " + " ".join(f"(cd {shlex.quote(d)} && {c}) || rc=1;" for d, c in steps) + " exit $rc"
 
 
 def warm_caches(path, replace=False):

@@ -2,6 +2,7 @@
 ownership checks never match spares or review checkouts."""
 import io, os, re, shutil, subprocess, sys, tempfile, time, unittest
 from contextlib import redirect_stderr
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "bin"))
 import fleet_config  # noqa: E402
@@ -194,6 +195,37 @@ class InstallCommand(unittest.TestCase):
         self.assertEqual(P.setup_command(self.root), "bun install")
         self.files("sst.config.ts")
         self.assertEqual(P.setup_command(self.root), "bun install && node_modules/.bin/sst install")
+
+    def test_projects_one_folder_down_each_get_set_up(self):
+        for d in ("credits", "payouts", "docs", "node_modules"):
+            os.makedirs(os.path.join(self.root, d))
+        for d in ("credits", "payouts", "node_modules"):
+            open(os.path.join(self.root, d, "bun.lock"), "w").close()
+        cmd = P.setup_command(self.root)
+        self.assertEqual(cmd, "rc=0; (cd credits && bun install) || rc=1; (cd payouts && bun install) || rc=1; exit $rc")
+        self.files("bun.lock")  # a root lockfile: the root is the project
+        self.assertEqual(P.setup_command(self.root), "bun install")
+
+    def test_one_failed_project_fails_the_setup_but_the_rest_still_run(self):
+        for d, ok in (("a", "false"), ("b", "touch done")):
+            os.makedirs(os.path.join(self.root, d))
+            open(os.path.join(self.root, d, "yarn.lock"), "w").close()
+        with open(fleet_config.PATH, "w") as f:
+            f.write('[setup]\ninstalls = [["yarn.lock", "test $(basename $PWD) = b"]]\n')
+        fleet_config._cache.clear()
+        p = subprocess.run(P.setup_command(self.root), shell=True, cwd=self.root)
+        self.assertEqual(p.returncode, 1)
+
+    def test_the_pinned_bun_runs_through_mise_when_path_has_another(self):
+        self.files("bun.lock", package='{"packageManager": "bun@1.4.4"}')
+        with mock.patch.object(P.shutil, "which", return_value="/bin/mise"), \
+                mock.patch.object(P, "path_bun_version", return_value="1.3.12"):
+            self.assertEqual(P.setup_command(self.root), "mise exec bun@1.4.4 -- bun install")
+        with mock.patch.object(P.shutil, "which", return_value="/bin/mise"), \
+                mock.patch.object(P, "path_bun_version", return_value="1.4.4"):
+            self.assertEqual(P.setup_command(self.root), "bun install")
+        with mock.patch.object(P.shutil, "which", return_value=None):
+            self.assertEqual(P.setup_command(self.root), "bun install")  # no mise: PATH's bun
 
     def test_a_custom_install_command_still_honours_package_manager(self):
         with open(fleet_config.PATH, "w") as f:
