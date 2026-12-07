@@ -121,10 +121,12 @@ T3 Code (`fleet mux backend` says `t3`; you're in a T3 thread if `T3CODE_THREAD_
     with `isolation: "shared"`, and start the task with "The user wants you to make your own
     checkout: run `dev <repo> <task>` and work in the worktree it prints." The child nests
     under your thread. T3 shows no diff for that checkout; the PR is the record. When its PR
-    lands or is rejected, `dev done <task>` removes the checkout.
+    lands or is rejected, `dev done <task>` removes the checkout; then archive the child's thread
+    with your `t3_thread_organize` tool.
   - Workers in other repos from a thread in one repo's project need orch: each is a top-level
-    thread. As each one's work lands or is rejected, `orch done` it, then settle its thread
-    with your `t3_thread_organize` tool (`orch done` prints the id). Settle as you go, not at
+    thread. As each one's work lands or is rejected, `orch done` it, then archive its thread
+    with your `t3_thread_organize` tool (`orch done` prints the id). Archive, don't settle: settled
+    threads stay in the sidebar, and the PR is the record. Archive as you go, not at
     the end. For a big cross-repo job, suggest the user start it in a workspace project next time.
 - `orch log` is the thread's latest messages, not a screen. A worker waiting on an approval
   shows `blocked`: ask the user, don't answer it.

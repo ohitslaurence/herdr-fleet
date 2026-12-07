@@ -8,6 +8,8 @@ then tag the merge commit `v<version>` (annotated) and push the tag.
 
 ## Unreleased
 
+- Change: on T3 Code, `orch done` and the orchestrate skill tell the orchestrator to archive a
+  finished worker's thread, not settle it. Settled threads stayed in the sidebar for good.
 - New: ship state `base-red` (terminal). When the only failing checks fail on the base branch
   too, ship no longer says `ci-red` (fix your checks): the review carries on, and once
   everything else is done it stops at `base-red`, for the fix to land on the base first.
