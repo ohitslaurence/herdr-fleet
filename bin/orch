@@ -398,8 +398,9 @@ cmd_done() {
     base=$(command dev repos --json | pick repos "alias=$repo_alias" defaultBranch)
     branch=$(git -C "$wt" branch --show-current 2>/dev/null || true)
     if [[ "$placement" == t3 ]]; then
-      # T3's CLI can't settle a thread, but the orchestrator's own T3 tools can
-      echo "orch: settle $name's T3 thread with your t3_thread_organize tool: threadId $(sed -n 's/^pane=//p' "$meta"), action settle" >&2
+      # T3's CLI can't archive a thread, but the orchestrator's own T3 tools can. Archive, not
+      # settle: settled threads stay in the sidebar, and a done worker's work lives in its PR
+      echo "orch: archive $name's T3 thread with your t3_thread_organize tool: threadId $(sed -n 's/^pane=//p' "$meta"), action archive" >&2
     fi
     if [[ "$placement" == core || "$placement" == t3 ]]; then wmux "$name" close "$name" >/dev/null 2>&1 || true
     elif [[ -n "$tab" ]]; then herdr tab close "$tab" >/dev/null 2>&1 || true; fi
