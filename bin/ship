@@ -128,6 +128,11 @@ def resolve_pr(arg):
     return m.group(1), m.group(2), int(m.group(3))
 
 
+# Actions workflow runs as check suites: a run that never got a job (startup_failure in an
+# Actions outage) has no check run, so the rollup above can't show it.
+SUITES_Q = ("checkSuites(first:50){pageInfo{hasNextPage} nodes{status conclusion createdAt "
+            "workflowRun{databaseId workflow{name}} checkRuns(first:1){totalCount}}}")
+
 Q = """query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
  number url title state isDraft merged mergedAt createdAt mergeCommit{oid} headRefName headRefOid baseRefName
  mergeable mergeStateStatus reviewDecision changedFiles
@@ -136,7 +141,8 @@ Q = """query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullReq
  commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename
    ... on CheckRun{name status conclusion detailsUrl startedAt isRequired(pullRequestNumber:$n)
                    checkSuite{workflowRun{databaseId workflow{name}}}}
-   ... on StatusContext{context state targetUrl isRequired(pullRequestNumber:$n)}}}}}}}
+   ... on StatusContext{context state targetUrl isRequired(pullRequestNumber:$n)}}}}
+   """ + SUITES_Q + """}}}
  reviews(last:100){nodes{author{login} state commit{oid} body submittedAt comments(first:20){totalCount nodes{replyTo{id}}}}}
  reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved isOutdated
    comments(first:2){totalCount nodes{author{login} body}} last: comments(last:1){nodes{createdAt author{login}}}}}
@@ -161,6 +167,8 @@ def truncated(pr):
     cut = []
     if ((roll.get("contexts") or {}).get("pageInfo") or {}).get("hasNextPage"):
         cut.append("checks")
+    if ((((nodes[0]["commit"].get("checkSuites") if nodes else None) or {}).get("pageInfo")) or {}).get("hasNextPage"):
+        cut.append("check suites")
     if ((pr["reviewThreads"].get("pageInfo")) or {}).get("hasNextPage"):
         cut.append("review threads")
     return cut
@@ -204,9 +212,53 @@ def base_failing(o, r, base):
     return names | {c["context"] for c in st.get("statuses") or [] if c.get("state") in ("failure", "error")}
 
 
+RAN = {"SUCCESS", "NEUTRAL", "FAILURE", "TIMED_OUT", "ERROR"}   # a job ran; SKIPPED means none did
+
+
+def ci_not_run(commit, now=None, queued_min=REQUIRED_START_MIN):
+    """Why a commit with nothing failing still isn't green: GitHub rolls it up as SUCCESS when
+    its workflow runs hit startup_failure with zero jobs (the 2026-12-07 Actions outage merged
+    four untested PRs that way) or when its only check was skipped.
+    -> (not_run reasons, queued workflow names, cancelled run ids). Only Actions suites count:
+    other apps leave empty suites QUEUED forever. The latest run per workflow wins, as for checks."""
+    since = commit.get("committedDate")
+    suites = {}
+    for x in (commit.get("checkSuites") or {}).get("nodes") or []:
+        wr = x.get("workflowRun")
+        if not wr:
+            continue
+        wf = (wr.get("workflow") or {}).get("name") or str(wr.get("databaseId"))
+        if wf not in suites or (x.get("createdAt") or "") >= (suites[wf].get("createdAt") or ""):
+            suites[wf] = x
+    not_run, queued, cancelled = [], [], set()
+    for wf, x in sorted(suites.items()):
+        if (x.get("checkRuns") or {}).get("totalCount"):
+            continue  # its jobs are check runs: the rollup has them
+        concl = x.get("conclusion")
+        if x.get("status") != "COMPLETED":
+            at = x.get("createdAt") or since
+            if at and age_minutes(at, now) >= queued_min:
+                not_run.append(f"{wf}: queued {age_minutes(at, now):.0f} min, no job started")
+            else:
+                queued.append(f"{wf} (queued, no job started)")
+        elif concl == "CANCELLED" and (x["workflowRun"].get("databaseId")):
+            cancelled.add(x["workflowRun"]["databaseId"])
+        elif concl not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+            not_run.append(f"{wf}: {(concl or 'no conclusion').lower()}, no job ran")
+    ctxs = ((commit.get("statusCheckRollup") or {}).get("contexts") or {}).get("nodes") or []
+    running = any(c.get("status") != "COMPLETED" if c.get("__typename") == "CheckRun"
+                  else c.get("state") in ("PENDING", "EXPECTED") for c in ctxs)
+    ran = any((c.get("conclusion") if c.get("__typename") == "CheckRun" else c.get("state")) in RAN for c in ctxs)
+    if not ran and not running and not queued and not cancelled:
+        skipped = sorted({c.get("name") or c.get("context") for c in ctxs})
+        not_run.append("no check ran" + (f" (only skipped: {', '.join(skipped[:5])})" if skipped else ""))
+    return not_run, queued, cancelled
+
+
 def checks_of(pr, head_seen_at=None, required=None, now=None, grace_min=CI_GRACE_MIN,
               required_start_min=REQUIRED_START_MIN):
-    """-> {pending, failing, cancelled (run ids), optional_failing, all_pending}. Latest run per
+    """-> {pending, failing, cancelled (run ids), optional_failing, all_pending, never_started,
+    failing_names, not_run (why CI isn't green though nothing failed)}. Latest run per
     workflow+check wins: two workflows that both have a `build` job must not hide each other's
     failures.
     required: names the base branch requires (branch protection + rulesets). When known and
@@ -221,7 +273,7 @@ def checks_of(pr, head_seen_at=None, required=None, now=None, grace_min=CI_GRACE
     since = head_seen_at or (nodes[0]["commit"]["committedDate"] if nodes else None)
     if not ctxs and nodes and since and age_minutes(since, now) < grace_min:
         return {"pending": ["(CI not registered yet)"], "failing": [], "cancelled": [], "optional_failing": [],
-                "all_pending": ["(CI not registered yet)"], "never_started": [], "failing_names": []}
+                "all_pending": ["(CI not registered yet)"], "never_started": [], "failing_names": [], "not_run": []}
     latest = {}
     for c in ctxs:
         wf = (((c.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow") or {}).get("name")
@@ -259,6 +311,12 @@ def checks_of(pr, head_seen_at=None, required=None, now=None, grace_min=CI_GRACE
             (failing if gates else optional_failing).append(bad)
             if gates:
                 failing_names.append(c.get("name") or c.get("context"))
+    # Zero-job workflow runs gate whatever `required` says: nobody can tell which required
+    # checks their jobs would have been.
+    not_run, queued, more_cancelled = ci_not_run(nodes[0]["commit"], now, required_start_min) if nodes else ([], [], set())
+    pending += queued
+    all_pending += queued
+    cancelled |= more_cancelled
     never_started = []
     if not gate_all:
         seen = {c.get("name") or c.get("context") for c in latest.values()}
@@ -270,7 +328,7 @@ def checks_of(pr, head_seen_at=None, required=None, now=None, grace_min=CI_GRACE
             all_pending += [f"{x} (required, not started)" for x in missing]
     return {"pending": pending, "failing": failing, "cancelled": sorted(cancelled),
             "optional_failing": optional_failing, "all_pending": all_pending, "never_started": never_started,
-            "failing_names": failing_names}
+            "failing_names": failing_names, "not_run": not_run}
 
 
 def required_checks(o, r, base, max_age=600):
@@ -635,6 +693,12 @@ def decide(f, now):
                                   f"this head ({pol.get('required_start_min', REQUIRED_START_MIN)}+ min); GitHub blocks the merge. Tell the user: the "
                                   "workflow may not run on pull_request, or the requirement is stale",
                    never_started=ci["never_started"])
+    if ci["not_run"]:
+        return out("needs-human", f"CI did not run on head {pr['headRefOid'][:7]}: {'; '.join(ci['not_run'])}. Not "
+                                  "green, so it must not merge. Likely a GitHub Actions outage (githubstatus.com), a "
+                                  "workflow GitHub couldn't start, or no CI for this change. Tell the user; once Actions "
+                                  "runs, re-run the workflows or push an empty commit, then `ship --act --wait`",
+                   not_run=ci["not_run"])
     if cancelled and not pending:
         return out("ci-cancelled", "re-run the cancelled CI: `ship --act`", act="rerun", cancelled_runs=cancelled)
 
@@ -1437,7 +1501,8 @@ def search_scope():
 
 PR_FACTS = """number url title state isDraft merged mergedAt closedAt createdAt headRefName headRefOid baseRefName
  mergedBy{login} mergeCommit{oid} author{login} mergeable mergeStateStatus reviewDecision
- commits(last:1){nodes{commit{statusCheckRollup{state}}}}"""
+ commits(last:1){nodes{commit{committedDate statusCheckRollup{state contexts(first:100){nodes{__typename
+   ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}} """ + SUITES_Q + """}}}"""
 
 
 def ago(iso):
@@ -1486,8 +1551,12 @@ def fact_line(p, deploy=None):
     elif p["state"] == "CLOSED":
         line = f"{head}  CLOSED without merge {ago(p['closedAt'])}"
     else:
-        ci = ((p["commits"]["nodes"] or [{}])[0].get("commit", {}).get("statusCheckRollup") or {}).get("state") or "none"
-        bits = ["OPEN" + (" (draft)" if p["isDraft"] else ""), f"CI {ci.lower()}",
+        commit = (p["commits"]["nodes"] or [{}])[0].get("commit") or {}
+        ci = ((commit.get("statusCheckRollup") or {}).get("state") or "none").lower()
+        # GitHub's rollup says SUCCESS when no job ran at all (startup_failure, only skipped checks)
+        if ci in ("success", "none") and (not_run := ci_not_run(commit)[0]):
+            ci = f"not-run ({'; '.join(not_run)})"
+        bits = ["OPEN" + (" (draft)" if p["isDraft"] else ""), f"CI {ci}",
                 f"merge {p['mergeStateStatus'].lower()}", f"review {(p['reviewDecision'] or 'none').lower()}",
                 f"head {p['headRefOid'][:7]}"]
         line = f"{head}  " + "  ".join(bits)

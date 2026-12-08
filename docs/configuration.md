@@ -95,7 +95,7 @@ another, `a` changes harness, `--agent` and `--model` force either.
 | `ship.max_free_reviews` | `4` | Free reviews per PR before a human looks. |
 | `ship.craft_review` | `false` | Before anyone else reviews a draft PR (with `merge = "auto"`, any PR before it merges, since nobody else reviews it), a fresh read-only reviewer (the other model family when it can run sandboxed here, else Claude) reads it once for craft (architecture, readability, tests, clarity, excess). Findings stay in `~/.local/state/fleet/reviews/`, never on the PR; the agent marks each `fixed` or `dismissed` with `ship findings`. After two failed runs it steps aside and says so. `fleet learn` turns the verdicts into proposed rules, lints and tests. |
 | `ship.ci_grace_min` | `3` | A head this new with no checks yet: CI hasn't registered. |
-| `ship.required_start_min` | `30` | A required check still absent this long won't start: needs a human. |
+| `ship.required_start_min` | `30` | A required check still absent this long, or a workflow run still queued with no job, won't start: needs a human. |
 | `ship.review_timeout_min` | `45` | A review request with no verdict this long counts as dropped. |
 | `ship.review_first_grace_min` | `5` | A new PR this young without a review: the bot is still coming. |
 | `ship.deploy_start_min` | `5` | Post-merge runs missing this long after the merge aren't coming. |

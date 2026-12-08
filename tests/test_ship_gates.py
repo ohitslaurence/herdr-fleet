@@ -44,7 +44,15 @@ def check(status, conclusion, started=2):
             "detailsUrl": "", "checkSuite": {"workflowRun": {"databaseId": 1, "workflow": {"name": "CI"}}}}
 
 
-def pr(checks=None, threads=(), comments=(), checks_more=False, threads_more=False, commit_at=None, created=None):
+def suite(workflow, status="COMPLETED", conclusion="SUCCESS", jobs=1, created=20, run_id=7):
+    """A check suite as GraphQL returns it; workflow=None is another app's suite (no workflow run)."""
+    return {"status": status, "conclusion": conclusion, "createdAt": ago(created),
+            "workflowRun": workflow and {"databaseId": run_id, "workflow": {"name": workflow}},
+            "checkRuns": {"totalCount": jobs}}
+
+
+def pr(checks=None, threads=(), comments=(), checks_more=False, threads_more=False, commit_at=None, created=None,
+       suites=(), suites_more=False):
     green = [check("COMPLETED", "SUCCESS", started=20)]
     return {"number": 1, "url": "https://github.com/o/r/pull/1", "title": "t", "state": "OPEN", "isDraft": False,
             "merged": False, "mergedAt": None, "createdAt": created or ago(120), "mergeCommit": None,
@@ -53,7 +61,8 @@ def pr(checks=None, threads=(), comments=(), checks_more=False, threads_more=Fal
             "labels": {"nodes": []}, "files": {"nodes": [{"path": "src/x.ts", "changeType": "MODIFIED"}]},
             "latestOpinionatedReviews": {"nodes": []},
             "commits": {"nodes": [{"commit": {"committedDate": commit_at or ago(30), "statusCheckRollup": {
-                "contexts": {"pageInfo": {"hasNextPage": checks_more}, "nodes": green if checks is None else checks}}}}]},
+                "contexts": {"pageInfo": {"hasNextPage": checks_more}, "nodes": green if checks is None else checks}},
+                "checkSuites": {"pageInfo": {"hasNextPage": suites_more}, "nodes": list(suites)}}}]},
             "reviews": {"nodes": []},
             "reviewThreads": {"pageInfo": {"hasNextPage": threads_more}, "nodes": list(threads)},
             "comments": {"nodes": list(comments)}, "timelineItems": {"nodes": []}}
@@ -149,10 +158,13 @@ class Gates(unittest.TestCase):
         self.assertEqual(self.ev(p)[0], "ci-running")
 
     def test_grace_ends_once_head_seen_long_ago(self):
+        # and no CI at all on the head is not green: it goes to a human, never to a merge
         S = self.S
         S.write_json(S.ledger_path("o/r", 1), {"head": HEAD, "head_seen_at": ago(30)})
         p = pr(checks=[], comments=[greptile_summary(HEAD, 5, ago(10))], commit_at=ago(120))
-        self.assertNotEqual(self.ev(p)[0], "ci-running")
+        state, nxt = self.ev(p)
+        self.assertEqual(state, "needs-human")
+        self.assertIn("CI did not run on head aaaaaaa: no check ran", nxt)
 
     def test_answered_p1_needs_rereview(self):
         # verdict 10 min ago, agent replied "won't fix" 2 min ago: a re-review must confirm
@@ -222,6 +234,83 @@ class Gates(unittest.TestCase):
         S.load_policy = lambda r, *a: dict(POLICY, require_selfreview=False, checks="all")
         p = self.clean(checks=[self.check("tests"), self.check("Audit workflows", "FAILURE")])
         self.assertEqual(self.ev(p)[0], "ci-red")
+
+    # ── CI that never ran (GitHub Actions outage, 2026-12-07) ──
+    # web-next#238's head: Preview ran, CI ended startup_failure with zero jobs, a re-run of
+    # Preview sat queued, and other apps' suites stayed queued. GitHub rolled it up as SUCCESS.
+    OUTAGE_238 = [suite(None, "COMPLETED", "SKIPPED"), suite(None, "QUEUED", None, jobs=0),
+                  suite("Preview", run_id=1), suite("CI", "COMPLETED", "STARTUP_FAILURE", jobs=0, run_id=2)]
+
+    def outage_checks(self):
+        return [self.check("deploy"), self.check("remove", "SKIPPED"), self.check("smoke / e2e"),
+                self.check("Proof", "SKIPPED")]
+
+    def test_startup_failure_with_no_jobs_is_not_green(self):
+        S = self.S
+        S.load_policy = lambda r, *a: dict(POLICY, require_selfreview=False, merge="auto")
+        s = self.state(self.clean(checks=self.outage_checks(), suites=self.OUTAGE_238))
+        self.assertEqual((s["state"], s["act"]), ("needs-human", None))
+        self.assertIn("CI did not run on head aaaaaaa", s["next"])
+        self.assertEqual(s["not_run"], ["CI: startup_failure, no job ran"])
+        # the same head without the failed suite merges: the suite is what blocks
+        s = self.state(self.clean(checks=self.outage_checks(), suites=self.OUTAGE_238[:3]))
+        self.assertEqual((s["state"], s["act"]), ("mergeable", "merge"))
+
+    def test_startup_failure_gates_even_when_required_checks_pass(self):
+        self.S.required_checks = lambda *a: {"deploy"}
+        p = self.clean(checks=self.outage_checks(), suites=self.OUTAGE_238)
+        self.assertEqual(self.ev(p)[0], "needs-human")
+
+    def test_head_with_only_a_skipped_check_is_not_green(self):
+        # web-next#240 at 4e2eb14: no workflow ran at all, only another app's skipped "Proof"
+        suites = [suite(None, "COMPLETED", "SKIPPED"), suite(None, "QUEUED", None, jobs=0)]
+        p = self.clean(checks=[self.check("Proof", "SKIPPED")], suites=suites)
+        state, nxt = self.ev(p)
+        self.assertEqual(state, "needs-human")
+        self.assertIn("no check ran (only skipped: Proof)", nxt)
+
+    def test_skipped_beside_a_check_that_ran_is_green(self):
+        p = self.clean(checks=[self.check("tests"), self.check("Proof", "SKIPPED")])
+        self.assertEqual(self.ev(p)[0], "awaiting-human")
+
+    def test_workflow_queued_without_a_job(self):
+        fresh = self.clean(suites=[suite("CI", "QUEUED", None, jobs=0, created=5)])
+        state, _ = self.ev(fresh)
+        self.assertEqual(state, "ci-running")
+        stuck = self.clean(suites=[suite("CI", "QUEUED", None, jobs=0, created=self.S.REQUIRED_START_MIN + 5)])
+        state, nxt = self.ev(stuck)
+        self.assertEqual(state, "needs-human")
+        self.assertIn("CI: queued", nxt)
+
+    def test_other_apps_empty_queued_suites_do_not_block(self):
+        self.assertEqual(self.ev(self.clean(suites=[suite(None, "QUEUED", None, jobs=0, created=600)]))[0],
+                         "awaiting-human")
+
+    def test_workflow_needing_approval_without_jobs_is_not_green(self):
+        p = self.clean(suites=[suite("CI", "COMPLETED", "ACTION_REQUIRED", jobs=0)])
+        self.assertEqual(self.ev(p)[0], "needs-human")
+
+    def test_workflow_cancelled_before_any_job_is_rerun(self):
+        s = self.state(self.clean(suites=[suite("CI", "COMPLETED", "CANCELLED", jobs=0, run_id=42)]))
+        self.assertEqual((s["state"], s["act"], s["cancelled_runs"]), ("ci-cancelled", "rerun", [42]))
+
+    def test_latest_run_of_a_workflow_wins(self):
+        retried = [suite("CI", "COMPLETED", "STARTUP_FAILURE", jobs=0, created=60), suite("CI", created=20)]
+        self.assertEqual(self.ev(self.clean(suites=retried))[0], "awaiting-human")
+        broke_later = [suite("CI", created=60), suite("CI", "COMPLETED", "STARTUP_FAILURE", jobs=0, created=20)]
+        self.assertEqual(self.ev(self.clean(suites=broke_later))[0], "needs-human")
+
+    def test_truncated_check_suites_fail_closed(self):
+        self.assertEqual(self.ev(self.clean(suites_more=True))[0], "needs-human")
+
+    def test_pr_facts_say_not_run_where_github_says_success(self):
+        S = self.S
+        p = self.clean(checks=self.outage_checks(), suites=self.OUTAGE_238)
+        p.update(mergedBy=None, closedAt=None)
+        p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = "SUCCESS"
+        self.assertIn("CI not-run (CI: startup_failure, no job ran)", S.fact_line(p))
+        p["commits"]["nodes"][0]["commit"]["checkSuites"]["nodes"] = self.OUTAGE_238[:3]
+        self.assertIn("CI success", S.fact_line(p))
 
     def test_graphql_errors_die_cleanly(self):
         S = self.S
