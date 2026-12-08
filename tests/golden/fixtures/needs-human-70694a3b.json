@@ -16,16 +16,16 @@
   ]
  },
  "expected": {
-  "act": "ready",
+  "act": null,
   "detail": null,
   "failing": null,
   "lines_since_review": null,
   "never_started": null,
-  "next": "clean; mark ready: `ship --act`",
+  "next": "CI did not run on head 41ceb72: no check ran (only skipped: check-1). Not green, so it must not merge. Likely a GitHub Actions outage (githubstatus.com), a workflow GitHub couldn't start, or no CI for this change. Tell the user; once Actions runs, re-run the workflows or push an empty commit, then `ship --act --wait`",
   "optional_failing": null,
   "pending": null,
   "rereviews_left": null,
-  "state": "draft-clean",
+  "state": "needs-human",
   "tier": null
  },
  "now": "2026-10-19T10:49:13.385502+00:00",

@@ -69,7 +69,7 @@ DEFAULTS = {
         "craft_review": False,       # a quiet craft review on the draft before anyone else reviews it
         # timing and thresholds (minutes unless named otherwise); per repo via [repos.<name>]
         "ci_grace_min": 3,            # a head this new with no checks yet: CI hasn't registered
-        "required_start_min": 30,     # a required check still absent this long won't start
+        "required_start_min": 30,     # a required check absent (or a workflow queued, no job) this long won't start
         "review_timeout_min": 45,     # a review request with no verdict this long counts as dropped
         "review_first_grace_min": 5,  # a new PR this young without a review: the bot is still coming
         "deploy_start_min": 5,        # post-merge runs missing this long after a merge aren't coming
