@@ -215,6 +215,8 @@ FAKE_HERDR = r"""#!/usr/bin/env bash
 # replays screens from $FAKE/screens/N.txt (the last one repeats) and logs what orch sends
 case "$1 $2" in
   "tab create") echo '{"result":{"tab":{"tab_id":"wT:t9"},"root_pane":{"pane_id":"wT:p9"}}}';;
+  "agent list") [[ -f "$FAKE/herdr-down" ]] && { echo "herdr: server not running" >&2; exit 1; }
+                echo '{"result":{"agents":[]}}';;
   "agent start") shift 2; echo "$*" >> "$FAKE/started";;
   "agent read") n=$(( $(cat "$FAKE/reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/reads"
                 while [[ $n -gt 1 && ! -f "$FAKE/screens/$n.txt" ]]; do n=$((n-1)); done
@@ -387,6 +389,35 @@ class StartAndWait(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         start = self.read("t3-start").splitlines()
         self.assertEqual(start[start.index("--model") + 1], "oc/kimi")  # T3's manifest has no opencode
+
+    def test_t3_bypass_opencode_runs_on_herdr_or_not_at_all(self):
+        # `t3 thread start` can't ask for full-access, and opencode on T3 asks for approval in
+        # every other mode: with bypass, the worker goes to herdr (opencode --auto) or nowhere
+        self.t3_api()
+        with open(os.path.join(self.home, ".config", "fleet", "config.toml"), "w") as f:
+            f.write('[agents]\npermissions = "bypass"\n')
+        brief = os.path.join(self.fake, "brief.md")
+        open(os.path.join(self.fake, "herdr-down"), "w").close()
+        p = self.orch("start", "w1", "--repo", "api", "--brief", brief, "--kind", "opencode", FLEET_MUX="t3")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('runtimeMode "full-access"', p.stderr)
+        self.assertIn("server not running", p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "state", "w1")))
+        self.assertEqual(self.read("t3-start"), "")
+        os.remove(os.path.join(self.fake, "herdr-down"))
+        self.screens(OPENCODE_COMPOSER)
+        with open(os.path.join(self.fake, "agent_status"), "w") as f:
+            f.write("working")
+        p = self.orch("start", "w1", "--repo", "api", "--brief", brief, "--kind", "opencode", FLEET_MUX="t3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.read("t3-start"), "")
+        self.assertIn("--kind opencode", self.read("started"))
+        self.assertIn("-- --auto", self.read("started"))
+        self.assertIn("mux=herdr\n", self.read(os.path.join("state", "w1", "meta")))
+        p = self.orch("start", "w2", "--repo", "api", "--brief", brief, "--kind", "claude", "--model", "claude-opus-5-5",
+                      FLEET_MUX="t3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("--provider\nclaudeAgent", self.read("t3-start"))  # claude stays on T3
 
     def test_a_failed_start_leaves_nothing_that_blocks_the_name(self):
         self.t3_api()
