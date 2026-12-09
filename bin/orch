@@ -103,6 +103,19 @@ cmd_start() {
     kind_opt="${kind_opt:-$nick_kind}"
   fi
   kind="${kind_opt:-$kind}"; model="${model_opt:-$model}"; effort="${effort_opt:-$effort}"
+  # A T3 thread runs in its project's default runtime mode (usually "auto") and `t3 thread start`
+  # can't ask for full-access; opencode asks for approval in every mode but full-access, so a
+  # bypass worker would sit on approvals nobody answers. herdr runs it with --auto instead.
+  if [[ "$backend" == t3 && "$kind" == opencode ]] \
+      && [[ "$("$BIN/fleet" config get agents.permissions 2>/dev/null)" == bypass ]]; then
+    local herdr_down
+    if herdr_down=$(FLEET_MUX=herdr mux agents 2>&1 >/dev/null); then
+      echo "orch: opencode on T3 would stop for every approval (T3 can't start it in full-access): starting $name on herdr" >&2
+      backend=herdr; export FLEET_MUX=herdr
+    else
+      die "opencode on T3 would stop for every approval (\`t3 thread start\` can't ask for full-access) and herdr, where it runs with --auto, isn't available (${herdr_down#fleet mux: }). Start herdr, or launch the worker from your T3 thread with t3_thread_launch or delegate_task and runtimeMode \"full-access\""
+    fi
+  fi
   # herdr-core has no workspaces or tabs: the worker is a labelled terminal (docs/herdr-core.md);
   # on T3 Code it is a thread in its worktree's project (docs/t3.md)
   [[ "$backend" == core || "$backend" == t3 ]] && placement="$backend"
